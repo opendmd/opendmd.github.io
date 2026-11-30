@@ -2,8 +2,8 @@
 
 Formulas for the [OpenDMD](https://opendmd.dev/) LED display, shown at
 **[opendmd.dev/formulas](https://opendmd.dev/formulas/)**. A
-formula is a few lines of maths that draws on the 128 × 32 display, every
-pixel at once ([how formulas work](https://opendmd.dev/guide/formulas)).
+formula is a short program that draws an animation on the 128 × 32 display
+([how formulas work](https://opendmd.dev/guide/formulas)).
 Anyone can add one with a pull request.
 
 ## The easy way

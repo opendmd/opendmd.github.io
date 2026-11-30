@@ -555,6 +555,48 @@ fn a_frame_costs_the_scenes_and_rows_it_runs() {
     assert!(b > a, "{a} {b}");
 }
 
+/// An `if` inside a loop inside a guarded `if` (Neon city's shape before
+/// it was restructured): the inner arm closes where it ends, so a frame
+/// with the guard off costs what the same Formula without the guarded
+/// block costs, and one with it on the loop's lines.
+#[test]
+fn an_if_in_a_loop_in_a_guarded_if_closes() {
+    let head = "loop 8\ncity = frac(t/8) > 0.5\n";
+    let tail = "\ngray(ink)";
+    let nested = "draw {\n  if city { for k < 40 { if k % 2 { line(k*3, 0, k*3, 31, 0.5) } } }\n  dot(1, 1, 0.5)\n}";
+    let without = "draw {\n  if city { }\n  dot(1, 1, 0.5)\n}";
+    let p = compile(&format!("{head}{nested}{tail}")).unwrap();
+    let q = compile(&format!("{head}{without}{tail}")).unwrap();
+    let mut s = Scratch::<128>::new();
+    let at = |p: &Program, ms: u64, s: &mut Scratch<128>| {
+        let mut inp = Inputs::default();
+        inp.set_ms(p, ms);
+        scene_rows(p, s, &inp, &OWN)
+    };
+    let (off, on) = (at(&p, 1000, &mut s), at(&p, 5000, &mut s));
+    assert_eq!((off.known & 1, off.taken & 1, on.taken & 1), (1, 0, 1));
+    let q_off = at(&q, 1000, &mut s);
+    let (a, b, c) = (
+        p.vm_us_frame(false, &off),
+        p.vm_us_frame(false, &on),
+        q.vm_us_frame(false, &q_off),
+    );
+    assert_eq!(
+        a, c,
+        "guard off: {a} µs, without the block {c} µs (guard on {b})"
+    );
+    assert!(b > a, "{a} {b}");
+    // With an `else`, the estimate is the costlier arm, not both.
+    let then = "for k < 40 { if k % 2 { line(k*3, 0, k*3, 31, 0.5) } }";
+    let other = "for j < 40 { line(j*3, 0, j*3, 31, 0.5) }";
+    let d = |t: &str, e: &str| {
+        let src = format!("{head}draw {{\n  if city {{ {t} }} else {{ {e} }}\n}}{tail}");
+        compile(&src).unwrap().draw_us()
+    };
+    let (both, t, e) = (d(then, other), d(then, ""), d("", other));
+    assert_eq!(both, t.max(e), "both arms {both} µs, then {t}, else {e}");
+}
+
 /// Palettes of 16 colours or fewer that only tweens' halves read take half
 /// a store place each: ten of them fit the store's eight places.
 #[test]
@@ -3268,6 +3310,78 @@ fn a_frame_raced_in_pair_order_is_the_frame_drawn_at_once() {
         }
     }
     assert!(frames >= 200, "only {frames} frames raced");
+}
+
+/// Racing the beam with the halves a refresh apart
+/// ([`Scratch::set_beam_tops`]): each pair's top row is told, `BEAM_TOP |
+/// p` with its changed groups, as soon as it is drawn and while its bottom
+/// row still holds the frame before; then the pair as always. The bytes
+/// and the changed groups are the frame drawn at once; a `rate` formula
+/// (drawn whole first) tells no top rows; and the setting is kept across
+/// frames until cleared.
+#[test]
+fn a_raced_frame_tells_each_top_row_before_its_bottom_row_is_drawn() {
+    let mut frames = 0;
+    for (name, src) in every_formula() {
+        let Ok(prog) = compile(&src) else { continue };
+        let rate = prog.rate().is_some();
+        for ms in [0, 777] {
+            let mut before_w = vec![0u32; W * H * 3 / 4];
+            let before = words_as_bytes(&mut before_w);
+            render_rows_ink::<LANES>(&prog, &mut Scratch::new(), Some(&mut Ink::boxed()), &golden::inputs(ms), &OWN, None, u32::MAX, before);
+            let before = before.to_vec();
+            let mut inputs = golden::inputs(ms + 40);
+            inputs.set_ms(&prog, u64::from(ms + 40));
+            let mut want_w = vec![0u32; W * H * 3 / 4];
+            let want = words_as_bytes(&mut want_w);
+            want.copy_from_slice(&before);
+            let mut want_ch = [0u32; H];
+            render_rows_changed::<LANES>(&prog, &mut Scratch::new(), Some(&mut Ink::boxed()), None, &inputs, &OWN, None, u32::MAX, want, &mut want_ch);
+            let want = want.to_vec();
+            let mut got_w = vec![0u32; W * H * 3 / 4];
+            let got = words_as_bytes(&mut got_w);
+            got.copy_from_slice(&before);
+            let mut got_ch = [0u32; H];
+            let mut told = Vec::new();
+            let mut sink = |p: usize, out: &[u8], a: u32, b: u32| {
+                let row = |r: usize, pic: &[u8]| pic[r * W * 3..(r + 1) * W * 3].to_vec();
+                if p != BEAM_START && p & BEAM_TOP != 0 {
+                    let q = p & !BEAM_TOP;
+                    assert!(row(q, out) == row(q, &want), "{name} at {ms} ms: top row {q} told before drawn");
+                    assert!(
+                        row(q + H / 2, out) == row(q + H / 2, &before),
+                        "{name} at {ms} ms: bottom row {} drawn before top row {q} was told",
+                        q + H / 2
+                    );
+                }
+                told.push((p, a, b));
+            };
+            let mut scratch = Scratch::new();
+            scratch.set_beam_tops(true);
+            render_rows_beam::<LANES>(&prog, &mut scratch, Some(&mut Ink::boxed()), None, &inputs, &OWN, None, got, Some(&mut got_ch), &mut sink);
+            assert_eq!(&got[..], &want[..], "{name} at {ms} ms");
+            assert_eq!(got_ch, want_ch, "{name} at {ms} ms: what changed");
+            let want_told: Vec<_> = [(BEAM_START, 0, 0)]
+                .into_iter()
+                .chain((0..H / 2).flat_map(|p| {
+                    let top = (!rate).then_some((BEAM_TOP | p, want_ch[p], 0));
+                    top.into_iter().chain([(p, want_ch[p], want_ch[p + H / 2])])
+                }))
+                .collect();
+            assert_eq!(told, want_told, "{name} at {ms} ms: the rows told");
+            // Kept for the next frame; cleared, pairs alone.
+            assert!(scratch.tops);
+            scratch.set_beam_tops(false);
+            let mut n = 0;
+            render_rows_beam::<LANES>(&prog, &mut scratch, Some(&mut Ink::boxed()), None, &inputs, &OWN, None, got, None, &mut |p, _, _, _| {
+                assert!(p == BEAM_START || p & BEAM_TOP == 0, "{name}: a top told when not asked");
+                n += 1;
+            });
+            assert_eq!(n, 1 + H / 2);
+            frames += 1;
+        }
+    }
+    assert!(frames >= 100, "only {frames} frames raced");
 }
 
 fn words_as_bytes(w: &mut [u32]) -> &mut [u8] {
