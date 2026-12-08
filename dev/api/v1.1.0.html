@@ -1,0 +1,1605 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15171b" media="(prefers-color-scheme: dark)">
+<meta name="description" content="OpenDMD: open firmware and a web app for the DMDoS LED dot-matrix display.">
+<title>OpenDMD HTTP API (1.1.0) · OpenDMD</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 11'%3E%3Crect width='11' height='11' rx='2' fill='%230d0e11'/%3E%3Cpath fill='%23ecebe7' fill-rule='evenodd' d='M1 3h4v5H1zm1 1v3h2V4z'/%3E%3Cpath fill='%23ffb902' fill-rule='evenodd' d='M6 3h3v1h1v3H9v1H6zm1 1v3h2V4z'/%3E%3C/svg%3E">
+<link rel="preload" href="../../fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../../fonts/silkscreen.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../site.css">
+
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top"><div class="bar">
+<a class="brand" href="../../"><picture class="led" style="--cols:70;--rows:16"><img src="../../art/wordmark.png" alt="OpenDMD" width="70" height="16"></picture></a>
+<nav class="topnav" aria-label="Site"><a href="../../guide/">Guide</a><a href="../../formulas/">Gallery</a><a href="../../studio/">Studio</a><a href="../../demo/">Demo</a><a href="../" class='on' aria-current=page>For developers</a><a href="../../install/" class='go'>Install</a></nav>
+<details class="mnav"><summary>Menu</summary><nav aria-label="Site menu"><a href="../../guide/">Guide</a><a href="../../formulas/">Gallery</a><a href="../../studio/">Studio</a><a href="../../demo/">Demo</a><a href="../" class='on' aria-current=page>For developers</a><a href="../../install/" class='go'>Install</a></nav></details>
+</div></header>
+<div class="wrap sided"><nav class="side" aria-label="For developers"><p class="side-h">For developers</p><a href="../">Building from source</a><a href="../api.html" class='on' aria-current=page>HTTP API</a><a href="../psi/">Psi language</a><a href="../psi/errors/">Psi error codes</a><a href="../simulator.html">The simulator</a><a href="../pinout.html">Hardware pinout</a><a href="../../licenses/" class='gap'>Licences</a></nav>
+<main id="main">
+<details class="subnav"><summary>For developers: <b>HTTP API</b></summary><nav aria-label="For developers (menu)"><a href="../">Building from source</a><a href="../api.html" class='on' aria-current=page>HTTP API</a><a href="../psi/">Psi language</a><a href="../psi/errors/">Psi error codes</a><a href="../simulator.html">The simulator</a><a href="../pinout.html">Hardware pinout</a><a href="../../licenses/" class='gap'>Licences</a></nav></details>
+<h1 id="opendmd-http-api">OpenDMD HTTP API<a class="headerlink" href="#opendmd-http-api" title="Permanent link">#</a></h1>
+<p class="vers">This page describes the HTTP API of <strong>OpenDMD 1.1.0</strong>. <a href="../api.html">The latest version</a></p>
+<details class="onpage"><summary>On this page</summary><ul><li><a href="#ground-rules">Ground rules</a></li><li><a href="#playback">Playback</a></li><li><a href="#status-and-health">Status and health</a></li><li><a href="#settings">Settings</a></li><li><a href="#files-and-gifs">Files and GIFs</a></li><li><a href="#playlists">Playlists</a></li><li><a href="#overrides-and-schedule">Overrides and schedule</a></li><li><a href="#prepared-copies">Prepared copies</a></li><li><a href="#follow-replayos">Follow RePlayOS</a></li><li><a href="#remote-control">Remote control</a></li><li><a href="#network">Network</a></li><li><a href="#security">Security</a></li><li><a href="#web-app-update">Web app update</a></li><li><a href="#firmware-update">Firmware update</a></li><li><a href="#virtual-files">Virtual files</a></li></ul></details>
+
+<p>Everything the web app does goes through this API, and a script can do the
+same. The source of truth is <code translate="no">firmware/src/http.rs</code>. In the examples <code translate="no">$DMD</code>
+is the display's address.</p>
+<pre translate="no"><code translate="no" class="language-sh">DMD=http://opendmd.local
+curl -s $DMD/api/status
+</code></pre>
+<h2 id="ground-rules">Ground rules<a class="headerlink" href="#ground-rules" title="Permanent link">#</a></h2>
+<ul>
+<li><strong>Plain HTTP.</strong> Anyone who can reach the display can change its settings,
+  delete files and rewrite its firmware, unless an API key is set (see
+  "Security"). Keep it on a trusted network; never forward a port to it.</li>
+<li><strong>JSON in, JSON out.</strong> Bodies are JSON unless a route takes raw bytes,
+  with <code translate="no">Content-Type: application/json</code> (<code translate="no">415</code> otherwise; <code translate="no">curl --json</code>
+  sets it). Every error is a non-2xx status with <code translate="no">{"error":"&lt;why&gt;"}</code>, except
+  what the HTTP server refuses before a route sees it (<code translate="no">405</code> for a route
+  that exists for another method, a malformed request, too long a URI or
+  header): those are its own <code translate="no">text/html</code>.</li>
+<li><strong>Names ad blockers leave alone.</strong> A path named like analytics (<code translate="no">stat</code>, <code translate="no">track</code>, <code translate="no">log</code>) is on EasyPrivacy,
+  and uBlock Origin and Brave then fail the web app's request as a network
+  error. <code translate="no">make blocklist-check</code> (<code translate="no">tools/blocklist-check.py</code>) tests every route
+  against EasyPrivacy and EasyList; a new route must pass it.</li>
+<li><strong>Size limits.</strong> JSON bodies ≤ 8 KB (<code translate="no">413</code> over), the schedule ≤ 2 KB,
+  a web app pack ≤ the <code translate="no">www</code> partition (786,432 B in table v4). Uploads are streamed, any size, but no data
+  for 5 s, or 120 s in all, is a <code translate="no">408</code>. A body needs a <code translate="no">Content-Length</code>.</li>
+<li><strong>One thing at a time.</strong> One server task, at most 7 open connections
+  (<code translate="no">HTTP_MAX_SOCKETS</code>). Transfers and the listings (<code translate="no">/api/files</code>,
+  <code translate="no">/api/cache/list</code>, <code translate="no">/api/cache/failed</code>) run one at a time, two more
+  waiting; with both places taken, a GIF, a prepared copy or a listing
+  gets <code translate="no">503</code> + <code translate="no">Retry-After: 1</code> at once, a web app file, a playlist or a
+  Formula file after 1 s (at once while an upload is in hand). Short of memory, a listing
+  or transfer is refused up front: <code translate="no">503</code> + <code translate="no">Retry-After: 2</code>. So is any
+  request with a body (a settings change, a play, a schedule, a Formula
+  sent to the panel) when the heap has too little free, or no single block
+  big enough for the body, just then (<code translate="no">net.heavy_refused</code> counts them):
+  nothing was done. Retry after the delay; do not fire requests in
+  parallel.</li>
+<li><strong>Slow commands.</strong> A playlist change waits up to 60 s for the index
+  rebuild, a WiFi scan 12 s, a Follow test 20 s, then <code translate="no">504</code>; a play, pause
+  or Previous not taken within 0.8 s is a <code translate="no">503</code> + <code translate="no">Retry-After: 1</code>, and one
+  taken but not done within 0.7 s more a <code translate="no">202</code> (<code translate="no">"pending":true</code>); playback
+  not running, <code translate="no">503</code>.</li>
+<li><strong>Paths</strong> are card-absolute (<code translate="no">/gifs/Consoles/SNES_Super_Metroid_01.gif</code>),
+  percent-encoded in URLs; one that leaves the card is a <code translate="no">400</code>.</li>
+</ul>
+<h3 id="fields-that-recur">Fields that recur<a class="headerlink" href="#fields-that-recur" title="Permanent link">#</a></h3>
+<p>Commands that touch the playlist answer with what the display now has:</p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code translate="no">entries</code></td>
+<td>number of entries in the playlist in play</td>
+</tr>
+<tr>
+<td><code translate="no">index</code></td>
+<td><code translate="no">"loaded"</code> (the index on the card was current), <code translate="no">"built"</code> (rebuilt now), <code translate="no">"in-ram"</code>, or <code translate="no">null</code> (the playlist was not touched)</td>
+</tr>
+<tr>
+<td><code translate="no">index_ms</code></td>
+<td>how long opening or building the index took, ms</td>
+</tr>
+<tr>
+<td><code translate="no">overrides</code></td>
+<td>per-GIF overrides resolved into the playlist</td>
+</tr>
+</tbody>
+</table>
+<p><code translate="no">overrides</code> is the rebuild's count: with <code translate="no">index</code> <code translate="no">null</code> it is 0 whatever
+the playlist has (<code translate="no">GET /api/status</code> carries the
+playlist's own).</p>
+<p>A <strong>playlist name</strong> (<code translate="no">set</code>): <code translate="no">""</code> is <code translate="no">/filelist.txt</code>, <code translate="no">filelist.&lt;x&gt;</code> is
+that file at the root, any other name is <code translate="no">/sets/&lt;name&gt;.txt</code>. No <code translate="no">/</code> or <code translate="no">..</code>.</p>
+<h2 id="playback">Playback<a class="headerlink" href="#playback" title="Permanent link">#</a></h2>
+<h3 id="post-apiplay">POST /api/play<a class="headerlink" href="#post-apiplay" title="Permanent link">#</a></h3>
+<p>Play one file now (with the transition, from its prepared copy if there is
+one) and keep it, looping, until something else plays; then the playlist
+carries on.</p>
+<p>Body: <code translate="no">{"path": string}</code>, a card-absolute GIF path, a Formula (a bundled
+one by name, <code translate="no">@formula:&lt;stem&gt;</code>; one of yours on the card,
+<code translate="no">/formulas/&lt;stem&gt;.psi</code>, maybe with <code translate="no">?a=…</code>; or inline, <code translate="no">@formula?psb=…</code>) or
+a virtual file (see "Virtual files"). <code translate="no">"live":true</code>: only replace a
+formula on screen (<code translate="no">409</code> if none is, or if it is not the one the last play
+without <code translate="no">"live"</code> put there: the playlist has moved on, maybe to another
+Formula; <code translate="no">400</code> for any other path). <code translate="no">"over":true</code> with a formula: draw it
+over the file on screen instead of playing it, until the playlist moves on
+to another file (in place of the <code translate="no">look_formula</code> meanwhile); with <code translate="no">"live"</code>
+it changes that formula (<code translate="no">409</code> once the playlist has moved on); <code translate="no">"path":""</code>
+takes it off. <code translate="no">"over"</code> takes only a formula or <code translate="no">""</code> (a card <code translate="no">.psi</code> path must still
+be card-absolute); with no playlist running it is a <code translate="no">503</code>; a formula that covers the GIF
+entirely (it reads none of <code translate="no">ur ug ub ul</code> and nothing shows through it) or is
+too heavy to draw over GIFs is a <code translate="no">400</code> with the reason.</p>
+<p>A GIF or Formula played this way (not <code translate="no">"over"</code>), with <code translate="no">POST
+/api/play/formula</code>, or by Remote control (its play, a GIF it sends with
+<code translate="no">play</code>) stays, looping, until something else plays. These end it: another
+play, <code translate="no">/api/skip</code> or Previous, choosing another playlist, a schedule
+switching playlist, Follow RePlayOS switching to its playlist, and night
+mode's <code translate="no">off</code> (the panel goes dark; when it comes back the playlist plays,
+whatever <code translate="no">auto_prepare</code> says). These keep it: a pause and its resume, a
+live edit, and a rebuild of the playlist playing (an edit of it, a
+reindex, a platform filter, an override such as a favourite), after which
+it is played again from its start, still kept. While it is kept,
+<code translate="no">/api/status</code> <code translate="no">now_playing.kept_s</code> is <code translate="no">0</code> (until changed).</p>
+<p>A Formula played over the Formula on screen takes its place without a
+transition, its clock going on. It starts at its own rate, from its cost
+estimate, as it would after a GIF: a light one over a heavy one runs at
+its full rate at once (every refresh for a <code translate="no">smooth</code> one), a heavy one over
+a light one is slowed from its first frame. A live edit (<code translate="no">"live":true</code>)
+is the same Formula's frames: it keeps the rate the display has measured,
+slower at once if the edit's estimate says so, faster a step at a time
+(each after ~100 frames inside the faster rate's budget). The same holds
+for a formula drawn <code translate="no">"over"</code> a GIF and sent again over the same GIF.</p>
+<p>Reply: <code translate="no">{"ok":true,"path":"…"}</code> (with <code translate="no">"over":true</code> when drawn over).</p>
+<p>Errors: <code translate="no">400</code> neither card-absolute nor a Formula, or a bad formula (<code translate="no">path must be card-absolute and stay on the card, or a Formula (@formula…)</code>);
+<code translate="no">404</code> the file does not open, or no bundled Formula has that name
+(the path, cut to 96 bytes, then <code translate="no">: there is no bundled Formula by that name</code>; what was playing carries on); <code translate="no">415</code> not a
+GIF, a virtual file this firmware does not know (<code translate="no">@nonsense</code>), a retired
+<code translate="no">@clock</code>/<code translate="no">@text</code> path (<code translate="no">the clock and the scrolling text are gone: play a
+Formula (a clock is one, @formula:big-clock)</code>), or a retired <code translate="no">@fx:</code> path: the built-in effects are gone (<code translate="no">the built-in effects are gone:
+Formulas replace them (play one as @formula?psb=…)</code>); <code translate="no">503</code> no
+playlist running; <code translate="no">413</code> body over 8 KB, or an inline formula over 6,144 B
+(send a longer one as <code translate="no">POST /api/play/formula</code>);
+<code translate="no">501</code> a Formula (any of the three forms, or <code translate="no">"over"</code>/<code translate="no">"live"</code>) on a build
+without Formulas (<code translate="no">/api/status</code> <code translate="no">features</code> lacks <code translate="no">"formulas"</code>):
+<code translate="no">{"error":"Formulas aren’t in this firmware build"}</code>.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/play --json '{&quot;path&quot;:&quot;/gifs/Consoles/SNES_Super_Metroid_01.gif&quot;}'
+curl -s $DMD/api/play --json '{&quot;path&quot;:&quot;@formula:big-clock&quot;}'
+</code></pre>
+<h3 id="post-apiplayformula">POST /api/play/formula<a class="headerlink" href="#post-apiplayformula" title="Permanent link">#</a></h3>
+<p>Show a Formula now, whatever its length: what the web app's Show on panel
+and its live edits send. The body is the compiled Formula itself
+(<code translate="no">Content-Type: application/octet-stream</code> exactly, <code translate="no">415</code> otherwise; the bytes
+pkg-psi's <code translate="no">program(src)</code> or <code translate="no">psi build</code> makes, 16,384 B at most, <code translate="no">413</code>
+over), not a path. Query: <code translate="no">live=1</code> and <code translate="no">over=1</code> as <code translate="no">"live"</code>/<code translate="no">"over"</code> for
+<code translate="no">/api/play</code>, and the sliders <code translate="no">a=</code>, <code translate="no">b=</code>, <code translate="no">c=</code>, <code translate="no">fps=</code> as on an <code translate="no">@formula</code>
+path.</p>
+<p>The display holds it in memory, one at a time, and plays it as
+<code translate="no">@formula:~sent[?a=…]</code> (that is <code translate="no">now_playing.path</code>; the title is its
+<code translate="no">name</code> line, else "Formula"; <code translate="no">now_playing.sent</code> the CRC-32 of the bytes,
+so a client can tell its own send from another's). Each one sent replaces the last (whose memory
+goes before the new body is read), and it is let go once the panel moves on
+to anything else; it is not kept in Recently played, and it can't be the
+<code translate="no">look_formula</code> (<code translate="no">400</code>). Once let go, <code translate="no">@formula:~sent</code> is a <code translate="no">404</code> (the path, then <code translate="no">: that
+Formula is no longer on the panel: show it again</code>). Nothing touches the
+card, but a playlist must be running: with none (as without a card) it is
+a <code translate="no">503</code> (<code translate="no">no playlist is running</code>).</p>
+<p>Reply and errors as <code translate="no">/api/play</code> (<code translate="no">409</code> a live edit after the playlist moved
+on, <code translate="no">400</code> a formula that does not load, <code translate="no">503</code> no playlist), and <code translate="no">503</code> +
+<code translate="no">Retry-After: 2</code> when the heap has no room for the body just now, or
+<code translate="no">Retry-After: 1</code> when the display has none for the program or its canvas
+(retry then); <code translate="no">501</code> on a build without Formulas.</p>
+<pre translate="no"><code translate="no" class="language-sh">psi build my.psi -o my.psb
+curl -s &quot;$DMD/api/play/formula?a=0.4&quot; -H 'Content-Type: application/octet-stream' --data-binary @my.psb
+</code></pre>
+<h3 id="waiting-on-the-display">Waiting on the display<a class="headerlink" href="#waiting-on-the-display" title="Permanent link">#</a></h3>
+<p>The play, pause, Previous and panel-test requests are done by the display between
+frames (the ones that apply settings too, answered as long requests: see
+<code translate="no">GET /api/job</code>). If it has not
+taken the request within 0.8 s (a frame held up on the card, say) the
+answer is <code translate="no">503</code> with <code translate="no">Retry-After: 1</code> and nothing is done
+(<code translate="no">net.player_busy</code>); ask again. A play, pause or Previous it has taken but
+not finished within 0.7 s more is answered <code translate="no">202</code> <code translate="no">{"ok":true,"pending":true}</code>:
+it is under way, and <code translate="no">/api/status</code> shows the result.</p>
+<h3 id="get-apijob">GET /api/job<a class="headerlink" href="#get-apijob" title="Permanent link">#</a></h3>
+<p>The answer to a long request. <code translate="no">PUT /api/config</code>, <code translate="no">/api/schedule</code>,
+<code translate="no">POST /api/wake</code>, <code translate="no">/api/reindex</code>, <code translate="no">/api/follow/test</code>, <code translate="no">GET /api/wifi/scan</code>
+and <code translate="no">/api/name-check</code> are answered at once if they are done within 0.3 s;
+otherwise <code translate="no">202</code> <code translate="no">{"pending":true,"job":N}</code> with <code translate="no">X-Job: N</code> and
+<code translate="no">Retry-After: 1</code>, and <code translate="no">GET /api/job?id=N</code> gives the request's own answer
+once it is there (<code translate="no">202</code> again until then, <code translate="no">504</code> once the request's own limit has passed;
+<code translate="no">404</code> for no such job: answered already, or dropped to make way for
+another long request after 5 s without a poll). One long request at a time:
+another while one is pending is a <code translate="no">503</code> + <code translate="no">Retry-After: 2</code>. The web app
+follows these by itself (<code translate="no">source.js</code> <code translate="no">req</code>).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X POST $DMD/api/reindex -D - | grep -i x-job
+curl -s &quot;$DMD/api/job?id=1&quot;
+</code></pre>
+<h3 id="post-apipause">POST /api/pause<a class="headerlink" href="#post-apipause" title="Permanent link">#</a></h3>
+<p>Toggle pause. Reply: <code translate="no">{"ok":true,"paused":bool}</code>, the new state.</p>
+<p>While paused the panel holds its frame and the display lets go of the file
+(its memory goes to preparing copies and downloads), so resuming brings in
+the next entry, with the transition, from the held frame.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X POST $DMD/api/pause
+</code></pre>
+<h3 id="post-apiskip">POST /api/skip<a class="headerlink" href="#post-apiskip" title="Permanent link">#</a></h3>
+<p>Move on to the next entry now. No body. Reply: <code translate="no">{"ok":true}</code> (at once; the
+skip happens on the display's next frame).</p>
+<p><code translate="no">?back=1</code> is Previous: play the <code translate="no">recent</code> entry one older than the one on
+screen (again: older still) as <code translate="no">/api/play</code> does; <code translate="no">404</code> at the oldest.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X POST $DMD/api/skip
+curl -s -X POST &quot;$DMD/api/skip?back=1&quot;
+</code></pre>
+<h2 id="status-and-health">Status and health<a class="headerlink" href="#status-and-health" title="Permanent link">#</a></h2>
+<h3 id="get-apievents">GET /api/events<a class="headerlink" href="#get-apievents" title="Permanent link">#</a></h3>
+<p>What the Now page shows, pushed: Server-Sent Events (<code translate="no">text/event-stream</code>,
+<code translate="no">retry: 3000</code>), one <code translate="no">data:</code> line of JSON per event, sent when what it says
+changes and at least every 3 s (the state is looked at four times a
+second). The clock, the position in the file and a Formula's figures do
+not count as a change (a file's first frame being up does), so a quiet
+stream sends one event every 3 s: a client that hears nothing for longer
+than that, say 10 s, can take the stream for dead.</p>
+<pre translate="no"><code translate="no" class="language-bash">curl -sN &quot;$DMD/api/events&quot;
+</code></pre>
+<pre translate="no"><code translate="no">retry: 3000
+
+data: {&quot;t_ms&quot;:57784,&quot;now_playing&quot;:{&quot;ordinal&quot;:12,&quot;path&quot;:&quot;/gifs/Arcade/ARCADE_Rockman2_08.gif&quot;,&quot;title&quot;:&quot;Rockman2&quot;,&quot;elapsed_ms&quot;:2716,&quot;frame&quot;:46},&quot;paused&quot;:false,&quot;entries&quot;:10162,&quot;manifest&quot;:&quot;/sdcard/filelist.txt&quot;,&quot;index_state&quot;:&quot;ready&quot;,&quot;brightness&quot;:96,&quot;sd&quot;:{&quot;mounted&quot;:true,&quot;readable&quot;:true,&quot;attempts&quot;:1,&quot;error&quot;:null,&quot;formatting&quot;:false},&quot;mode&quot;:&quot;normal&quot;,&quot;mode_until&quot;:null,&quot;wake_until&quot;:null,&quot;schedule&quot;:{&quot;rule&quot;:null,&quot;set&quot;:null,&quot;until&quot;:null},&quot;context&quot;:{&quot;source&quot;:&quot;replayos&quot;,&quot;enabled&quot;:false,&quot;state&quot;:&quot;off&quot;,&quot;system&quot;:null,&quot;platform&quot;:null,&quot;console&quot;:null,&quot;game&quot;:null,&quot;matches&quot;:null,&quot;since&quot;:null,&quot;seen&quot;:null,&quot;step&quot;:null,&quot;error&quot;:null}}
+</code></pre>
+<p>The fields are <code translate="no">GET /api/status</code>'s of the same name (<code translate="no">t_ms</code> the display's
+clock as the event was made, <code translate="no">now_playing.elapsed_ms</code> the position at that
+moment, <code translate="no">now_playing.formula</code> while a Formula plays), with <code translate="no">brightness</code> the
+setting (<code translate="no">GET /api/config</code>), <code translate="no">sd</code> only <code translate="no">{mounted, readable, attempts,
+error, formatting, stuck}</code>, and <code translate="no">context.since</code> always <code translate="no">null</code>. For anything else,
+and for <code translate="no">recent</code>, read the status.</p>
+<p>At most 2 listeners at once; another is a <code translate="no">503</code> with <code translate="no">Retry-After: 5</code>. A
+listener that stops reading is not waited for: events that do not fit are
+skipped (the latest goes once it can) and after 5 s the connection is
+closed (<code translate="no">net.events</code>). No event is made while the heap is short (under
+10 KB free, as for a status read); the next one goes when there is room.
+Firmware before 1.0.0 may not have the route (a <code translate="no">404</code>): poll the status.</p>
+<h3 id="get-apistatus">GET /api/status<a class="headerlink" href="#get-apistatus" title="Permanent link">#</a></h3>
+<p>A cheap snapshot; counts since boot. <code translate="no">?now=1</code> is the slim one the web
+app's Now page polls between full reads where it has no event stream
+(~300 B, one segment): <code translate="no">uptime_secs</code>, <code translate="no">t_ms</code>, <code translate="no">now_playing</code>, <code translate="no">paused</code> and
+<code translate="no">transfer</code> only.</p>
+<p>Sent chunked (<code translate="no">Transfer-Encoding: chunked</code>), written out as it is made; a client polling faster than every 100 ms gets the last answer again, sized. With under 10 KB of heap free it is a <code translate="no">503</code> with <code translate="no">Retry-After: 1</code> (<code translate="no">net.status_refused</code>).</p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code translate="no">version</code>, <code translate="no">variant</code></td>
+<td>firmware version and flash layout (<code translate="no">"4mb"</code>, the DevKit)</td>
+</tr>
+<tr>
+<td><code translate="no">layout</code></td>
+<td>the version of the variant's partition table the firmware is built for: <code translate="no">4</code> for 4mb (<code translate="no">3</code> on 1.0.0-beta.16 to 1.0.1). An update over WiFi must be for the same one (<code translate="no">PUT /api/firmware</code>); firmware before it (1.0.0-beta.15 and earlier) has no field and table v2</td>
+</tr>
+<tr>
+<td><code translate="no">features</code></td>
+<td>the optional components this build has: <code translate="no">["formulas","jit"]</code> in a release; a build can leave them out (<code translate="no">"formulas"</code> missing: <code translate="no">/api/play</code> of a Formula is a <code translate="no">501</code>, a <code translate="no">look_formula</code> a <code translate="no">400</code>, a playlist's Formula lines are skipped)</td>
+</tr>
+<tr>
+<td><code translate="no">psi_abi</code></td>
+<td>the compiled Formulas this display plays (<code translate="no">@formula?psb=…</code>, a card's <code translate="no">.psb</code>); <code translate="no">null</code> in a build without Formulas</td>
+</tr>
+<tr>
+<td><code translate="no">uptime_secs</code></td>
+<td>seconds since boot</td>
+</tr>
+<tr>
+<td><code translate="no">t_ms</code></td>
+<td>the display's clock, ms, as the reply was built</td>
+</tr>
+<tr>
+<td><code translate="no">ip</code>, <code translate="no">wifi</code>, <code translate="no">hostname</code></td>
+<td>address; <code translate="no">"sta"</code>, <code translate="no">"ap"</code> (setup mode) or <code translate="no">"disconnected"</code> (before WiFi is up); name. (<code translate="no">"off"</code> with <code translate="no">network</code> off: the display's own log and heartbeat say so; nothing answers HTTP then)</td>
+</tr>
+<tr>
+<td><code translate="no">card_formulas</code></td>
+<td>the card's Formulas as the display prepares them in the background after it mounts the card (see "Formulas compiled on the display" under Files and GIFs): <code translate="no">{sources, current, prepared, failed, short_of_memory, queued, write_failed, unprepared, retrying}</code>, the <code translate="no">.psi</code> files in <code translate="no">/formulas</code>, those whose <code translate="no">.psb</code> was current, compiled since the card was mounted, that do not compile, not compiled yet for want of memory, not tried yet (the card was busy, or one compile a retry), and compiled but not written (the card refused the <code translate="no">.psb</code>); short of memory and not tried yet are tried again later and at the next start, a failed write at the next start only; <code translate="no">unprepared</code> the three of them together (the web app prepares those when it sees any), <code translate="no">retrying</code> whether the display tries again by itself this start; set after the first pass, again after each retry and ~2 s after a change in <code translate="no">/formulas</code>; <code translate="no">null</code> until the first pass ends, or in a build without Formulas</td>
+</tr>
+<tr>
+<td><code translate="no">mdns</code></td>
+<td>the name mDNS answers to (<code translate="no">&lt;mdns&gt;.local</code>): <code translate="no">hostname</code>, or <code translate="no">&lt;hostname&gt;-2</code> when another device has it; <code translate="no">""</code> without mDNS</td>
+</tr>
+<tr>
+<td><code translate="no">id</code></td>
+<td>the panel's stable ID: 12 characters of lowercase Crockford base32 (<code translate="no">0-9</code>, <code translate="no">a-z</code> without <code translate="no">i l o u</code>), the same through renames, updates, reboots and erases; <code translate="no">null</code> when the chip's MAC is unavailable. Hashed from the chip's factory MAC; a lookup key, never a credential (see "Network"). Also the <code translate="no">_opendmd._tcp</code> record's <code translate="no">id</code></td>
+</tr>
+<tr>
+<td><code translate="no">now_playing</code></td>
+<td><code translate="no">{ordinal, path, title, elapsed_ms, frame}</code>: <code translate="no">elapsed_ms</code> the position in the file at <code translate="no">t_ms</code> (loops included); <code translate="no">frame</code> 1-based; <code translate="no">kept_s</code> <code translate="no">0</code> while a GIF or Formula played by hand (<code translate="no">/api/play</code>, <code translate="no">/api/play/formula</code>, Remote control) is kept on the panel until something else plays; <code translate="no">seed</code> while a Formula plays: the seed it was started with (Q16.16, 0 to 65,535 for 0 to 1; a <code translate="no">loop forever</code> Formula's <code translate="no">seed</code>, new at each start, kept through a live edit), so a preview draws the panel's picture; <code translate="no">sent</code> while the Formula sent with <code translate="no">POST /api/play/formula</code> plays (<code translate="no">@formula:~sent</code>): the CRC-32 (zlib's) of its compiled bytes, the send's identity (a live edit: the edit's bytes); <code translate="no">next</code> the path of what plays after it once the display has picked it, else <code translate="no">null</code> (in shuffle until the pick, while a Formula plays)</td>
+</tr>
+<tr>
+<td><code translate="no">paused</code></td>
+<td>bool</td>
+</tr>
+<tr>
+<td><code translate="no">transfer</code></td>
+<td>a file is going to or from the card on the stream task, an upload is in hand, or a Remote control send is held (the Now page, polling, polls every 1.5 s then, else every 0.5 s)</td>
+</tr>
+<tr>
+<td><code translate="no">recent</code>, <code translate="no">recent_at</code></td>
+<td>with <code translate="no">?recent=1</code>: up to 16 files played, newest first, once each (640 B of paths in all, none over 200 B; not the title cards, the power-on effect or a sent Formula); the index of the one on screen</td>
+</tr>
+<tr>
+<td><code translate="no">entries</code>, <code translate="no">manifest</code></td>
+<td>playlist length; the playlist file in play (<code translate="no">/sdcard/…</code>)</td>
+</tr>
+<tr>
+<td><code translate="no">index_state</code></td>
+<td><code translate="no">"ready"</code>, <code translate="no">"building"</code> or <code translate="no">"unavailable"</code></td>
+</tr>
+<tr>
+<td><code translate="no">www_version</code>, <code translate="no">www</code></td>
+<td>the web app's version (null if none is good); <code translate="no">GET /api/www</code>'s object</td>
+</tr>
+<tr>
+<td><code translate="no">heap</code></td>
+<td><code translate="no">{free, floor, idf_min, transitions_cut, transitions_cut_upload, rtc}</code>: bytes now, lowest, the system's lowest; transitions the heap gate cut since boot; <code translate="no">transitions_cut_upload</code> the transitions cut because an upload (a LAN one or a Connect send) was in hand or in the last 10 s; <code translate="no">rtc</code> the classic's RTC FAST memory as Remote control's TLS heap, <code translate="no">{size, free, low, moved, fell_back, wrong_core}</code> (bytes it has, free now, the least free since boot, bytes allocated there since boot, allocations that found it full and took the normal heap, blocks of it given back on CPU1: leaked, never expected), <code translate="no">null</code> where it is not in use (the S3, or a build without it); its bytes are not in <code translate="no">free</code> (a probe build adds <code translate="no">main_stack</code>, the main task's stack bytes never used, and <code translate="no">pushed</code>, pixels pushed to the panel)</td>
+</tr>
+<tr>
+<td><code translate="no">heap_floor_at</code></td>
+<td><code translate="no">{task0, task1, largest}</code>: tasks on each core and the largest free block at the lowest; null until then</td>
+</tr>
+<tr>
+<td><code translate="no">refresh_hz</code>, <code translate="no">refresh_us</code></td>
+<td>the panel's refresh rate as its driver library works it out from the data clock asked for (Hz, at most 255), and the refresh measured off its scan at start-up (µs a refresh; 0 when it could not be measured): the one raced Formulas follow, so 8,547 is about 117 a second. On the ESP32 the two disagree, because the library's sum uses the asked clock and the ESP32 runs another (<code translate="no">panel</code>'s <code translate="no">i2s_speed</code>): at the default timing <code translate="no">refresh_hz</code> is 100 and <code translate="no">refresh_us</code> about 7,987, a real 125 Hz (docs/firmware.md, Panel timing, has every setting's pair). On the ESP32-S3 they agree. Read <code translate="no">refresh_us</code> for the real rate</td>
+</tr>
+<tr>
+<td><code translate="no">deadline_misses</code>, <code translate="no">worst_lateness_ms</code></td>
+<td>all late frames; the worst since boot, ms</td>
+</tr>
+<tr>
+<td><code translate="no">misses</code></td>
+<td><code translate="no">{steady, switch, threshold_ms, window_ms, worst_steady_ms, by_cause, late_ms}</code>: frames ≥ <code translate="no">threshold_ms</code> late in play (<code translate="no">steady</code>) or at a GIF change (<code translate="no">switch</code>: first frame, transition, first <code translate="no">window_ms</code>); all late frames by cause (<code translate="no">open</code>, <code translate="no">read</code>, <code translate="no">decode</code>, <code translate="no">transition</code>, <code translate="no">blit</code>, <code translate="no">log</code>, <code translate="no">other</code>, <code translate="no">wake</code>, <code translate="no">settings</code>: settings written to flash, held while a Formula plays and written after a frame once they have waited a minute) and ms late (<code translate="no">"&lt;5"</code> … <code translate="no">"&gt;=500"</code>); <code translate="no">recent</code> the last 8 late frames (newest last), each <code translate="no">{late_ms, cause, open, read, decode, blit, log, other, wake, settings, transitioning, advance_us, step_us, at_s, card_wait_us, card_xfer_us, kind}</code>: its cause (as above), each step's µs, whether a transition was running, the engine tick split into the file's advance (<code translate="no">advance_us</code>: opens, decoding, the outgoing file's drop at a switch) and the dissolve's step (<code translate="no">step_us</code>), seconds since boot, the frame's card reads split into µs waiting for the card (another task's transfer ahead) and µs transferring (<code translate="no">card_wait_us</code>, <code translate="no">card_xfer_us</code>), the decoder of the file on screen (<code translate="no">kind</code>: <code translate="no">slim</code>, <code translate="no">gif</code>, <code translate="no">synth</code>, which a Formula is too, <code translate="no">gone</code>, or <code translate="no">none</code>), and its opens by step (<code translate="no">open_index_us</code> through the FAT index, <code translate="no">open_path_us</code> by path behind FatFs's volume lock, <code translate="no">open_builder_us</code> waiting for the cache builder to let go of its heap, <code translate="no">open_catalog_us</code> the playlist's lookup of the next file; a diagnostic), <code translate="no">net</code> what the network side was doing (a bit mask: 1 an upload in hand, 2 a transfer sharing the card in flight, so nothing opened ahead and the cache builder stopped, 4 the read-ahead ring held) and <code translate="no">heap</code> the free heap at the miss; <code translate="no">transfer</code> the late frames while a transfer was in flight, by cause as <code translate="no">by_cause</code>, with <code translate="no">switches</code>, the file changes made meanwhile (each opened in its own frame)</td>
+</tr>
+<tr>
+<td><code translate="no">gifs_started</code>, <code translate="no">streams_aborted</code>, <code translate="no">log_drops</code>, <code translate="no">stream_stack</code></td>
+<td>files opened; responses cut short; log lines dropped; the file task's least unused stack after a job, bytes (null before one)</td>
+</tr>
+<tr>
+<td><code translate="no">net</code></td>
+<td>the network side, for loads of simultaneous requests: <code translate="no">heap_low</code> the least free heap met on CPU0 where the network's allocations peak (<code translate="no">at</code>: <code translate="no">status</code> a status answer's pieces, <code translate="no">upload</code> an upload's chunks, <code translate="no">refusal</code> a 503 for a busy upload, <code translate="no">request</code> a request's start, <code translate="no">worker</code> the network worker's turn), with the uploads in hand, seconds since boot (<code translate="no">up_s</code>) and what lwIP held just after (<code translate="no">rx_frames</code>, received frames held, also by connections not taken yet, each one of the WiFi driver's eight receive buffers; <code translate="no">tx_bytes</code>, bytes sent and not yet acknowledged); null before one. <code translate="no">heap_low_recent</code>: the same for the current and the previous <code translate="no">window_s</code> (30 s). <code translate="no">lwip</code>: now (<code translate="no">pcbs</code>, <code translate="no">time_wait</code>, <code translate="no">rx_frames</code>, <code translate="no">tx_bytes</code>, <code translate="no">rtx</code> the most retransmissions of one segment, <code translate="no">backlog</code> connections waiting for the server to take them: at 6 a new connection's SYN is dropped), walked once a second; <code translate="no">lwip_max</code>: the most of <code translate="no">rx_frames</code>, <code translate="no">tx_bytes</code>, <code translate="no">rtx</code> and <code translate="no">backlog</code> over the current and the previous window. <code translate="no">aborted_at_close</code>: connections reset at close because the client had closed with data of ours unacknowledged (a poll that gave up); <code translate="no">status_refused</code>: status reads (and <code translate="no">GET /api/config</code>) answered 503 for want of heap (under 10 KB free); <code translate="no">heavy_refused</code>: requests with a body answered 503 + <code translate="no">Retry-After</code> at the door for want of heap or of a block that size; <code translate="no">body_stalled</code>: request bodies read on the httpd task (JSON, a Formula) that stopped for 2 s, answered 503 + <code translate="no">Retry-After</code> and the connection dropped; <code translate="no">player_busy</code>: requests the display did not take within 0.8 s, answered 503 + <code translate="no">Retry-After</code> (see "Waiting on the display"); <code translate="no">events</code>: <code translate="no">GET /api/events</code>' <code translate="no">{listeners, dropped, no_heap}</code>, listening now, closed for not reading, looks at the state skipped for want of heap; <code translate="no">wifi_drops</code>, <code translate="no">wifi_reconnects</code>, <code translate="no">wifi_reconnect_tries</code>: times the WiFi association was lost while connected, reconnects made, and attempts (each a connect straight back to the last access point, or a scan and the connect stages) this boot; <code translate="no">wifi_last_drop_s</code>: the uptime second of the last drop (null: none); <code translate="no">wifi_activity</code>: <code translate="no">up</code>, <code translate="no">connecting</code>, <code translate="no">scanning</code>, <code translate="no">setup network</code>, <code translate="no">waiting for heap</code> (a reconnect held back until the heap recovers: its scan for the network wants 11 KB free and a 2.5 KB block, a connect straight back 10 KB and 2 KB) or <code translate="no">down</code> (also between attempts); <code translate="no">wifi_last_reason</code>: why the last connect attempt failed or the association was lost (ESP-IDF's <code translate="no">wifi_err_reason_t</code> from the driver's disconnect, never the leave the display itself asks for between attempts; 201 also for a scan that did not find the network; 0 before the first, while an attempt is under way, after one that joined, and when the driver gave no reason (a connect straight back that timed out): 2 auth expired, 8 left, 15 4-way handshake timeout, 200 beacon timeout, 201 no access point found, 202 auth failed, 203 association failed, 204 handshake timeout, 205 connection failed); <code translate="no">wifi_driver_resets</code>: restarts of the WiFi driver by the reconnect this boot (see "Network": "Reconnecting")</td>
+</tr>
+<tr>
+<td><code translate="no">sd</code></td>
+<td><code translate="no">{mounted, readable, capacity_bytes, card_id, error, attempts, formatting, format_error, stuck, check, clock_khz, fallback, failures, reboots, io_error, io_error_before, probe, slowdowns, recoveries, fat_index}</code>: the card; <code translate="no">readable</code> false if it mounts but its filesystem cannot be read (exFAT: nothing plays); <code translate="no">card_id</code> which card this is (16 hex digits from its serial number, its volume's serial and label, and its size: another card, or the same card formatted again, gives another; null with no readable card), for keeping a browser's per-card data apart; <code translate="no">formatting</code>, <code translate="no">format_error</code>: <code translate="no">POST /api/card/format</code>; <code translate="no">error</code> why it is unmounted, unreadable or failing (after a raw check, below, in its words first: e.g. <code translate="no">the card gives no answer at all (no card in the socket, or one that has stopped answering); no card, or card init failed: ESP_ERR_TIMEOUT</code>); <code translate="no">stuck</code> no card has answered 3 checks in a row since a restart that kept its power (none in the socket, or one left part way through a transfer, which can stay silent until its power is removed: on the wire the two look the same), and <code translate="no">error</code> is then <code translate="no">No card found. If a card is in, unplug the power for 10 seconds, then plug it back in.</code> (never after a power-on or a brownout, when a silent socket is most likely empty); <code translate="no">check</code> the last raw check, made before every mount attempt after a failed one (null before any): the card at 400 kHz on the bare bus before the driver's own start-up, <code translate="no">{class, words, attempt, silent_in_a_row, stuck, ms, miso_cs_high, miso_cs_low, cmd0, cmd0_tries, cmd8, acmd41}</code>: <code translate="no">class</code> <code translate="no">silent</code> (no reply to CMD0 at all), <code translate="no">do_stuck_low</code> (MISO held low), <code translate="no">stuck_idle</code> (CMD0 answered, ACMD41 never left the idle state in 1 s), <code translate="no">garbled</code> (replies that make no sense), <code translate="no">answers</code> (the card passes the slow check: the failure is past it) or <code translate="no">no_bus</code> (the SPI bus could not be started), <code translate="no">words</code> the same in plain words, <code translate="no">attempt</code> the mount attempt it came before, <code translate="no">miso_cs_high</code>/<code translate="no">miso_cs_low</code> MISO deselected (the wake-up clocks) and selected before any command: <code translate="no">high</code>, <code translate="no">low</code>, <code translate="no">mixed</code>, <code translate="no">unknown</code>; <code translate="no">cmd0</code> the 8 bytes after the last CMD0 (hex, <code translate="no">ff ff 01 …</code>), <code translate="no">cmd0_tries</code> CMD0s sent (at most 3); <code translate="no">cmd8</code> the 8 bytes after CMD8 (R1 then the R7, <code translate="no">01 00 00 01 aa</code> for a v2 card; null when CMD0 did not answer idle); <code translate="no">acmd41</code> <code translate="no">{tries, r1}</code> ACMD41s sent and the last one's R1 (0 ready, 1 still idle; null when not reached); <code translate="no">clock_khz</code> its SPI clock (20000 safe, 40000 fast; null unmounted); <code translate="no">fallback</code> a <code translate="no">fast</code> card slowed to 20 MHz after errors; <code translate="no">failures</code> errors in 60 s; <code translate="no">reboots</code> card-failure restarts in 15 min; <code translate="no">io_error</code> the last card transfer that failed this boot, <code translate="no">io_error_before</code> the boot before this one's (kept in RTC memory across a restart, cleared by a power-on: the write a card-failure restart came out of), each null or <code translate="no">{op, cmd, sector, count, err, code, khz}</code>: <code translate="no">read</code> or <code translate="no">write</code>, the SD command the driver used for it (17/18 read one/many, 24/25 write one/many), its first sector and sector count, the driver's <code translate="no">esp_err_t</code> by name (<code translate="no">ESP_ERR_TIMEOUT</code>, <code translate="no">ESP_ERR_INVALID_CRC</code>, <code translate="no">ESP_ERR_INVALID_RESPONSE</code>, …; else hex) and number, and the SPI clock; <code translate="no">probe</code> the check of a card at full speed soon after it mounts: null, <code translate="no">waiting</code>, <code translate="no">running</code>, <code translate="no">clean</code>, <code translate="no">slowed</code>, <code translate="no">skipped</code>; <code translate="no">slowdowns</code> times <code translate="no">fast</code> slowed the card in place this boot; <code translate="no">recoveries</code> failed transfers the card was stopped after (CMD12); <code translate="no">fat_index</code> <code translate="no">{files, hits, misses, builds, stale, raw_open, raw_reads, raw_fallbacks, slots_full, intent_refused, delta, path_opens, path_open_max_us, index_busy, index_unloaded, building}</code> diagnostics of the index that opens GIFs and their prepared copies without a directory scan (<code translate="no">delta</code>: files written, renamed or removed since it was built, which it already knows) and of the display's card opens and reads (both past FatFs's volume lock; opens refused while a write holds the file); <code translate="no">path_opens</code>, <code translate="no">path_open_max_us</code> the display's opens the index could not serve (by path, behind the volume lock) and the longest, <code translate="no">index_busy</code>, <code translate="no">index_unloaded</code> why (its lock held for a swap; no index loaded), <code translate="no">absent</code> prepared copies the index showed are not there (no path open; only with an index built this boot whose delta has kept every change since), <code translate="no">catalog_fatfs</code> playlist files read through FatFs instead of raw (their lookups wait for the volume lock), <code translate="no">building</code> a build or names walk running; <code translate="no">write_yields</code>, <code translate="no">write_yield_us</code> the card writes that stepped aside between their chunks for reads, and how long (at most 5 ms a chunk); <code translate="no">gave_way</code>, <code translate="no">gave_way_us</code> other tasks' card transfers that waited for the display's read first (at most 5 ms each); <code translate="no">write_max_us</code> the longest single write transfer (a chunk with the card's busy time); <code translate="no">player_wait_max_us</code>, <code translate="no">player_xfer_max_us</code> the display's longest single card read's wait for the card and transfer, since boot; <code translate="no">readahead</code> <code translate="no">{active, bytes, fill, fill_min, hits, underruns, fetches, taken, no_heap, busy, errors, task_starts, stack_unused}</code>: the playing GIF's read-ahead (<code translate="no">bytes</code>, 8 KB, of the file kept ahead of the display by a CPU0 task while a GIF plays): <code translate="no">fill</code> the bytes ahead now, <code translate="no">fill_min</code> the least after a served read since the last status (null: none), <code translate="no">hits</code> reads served from it, <code translate="no">underruns</code> reads it could not serve once filling (from the card), <code translate="no">fetches</code> blocks read ahead, <code translate="no">taken</code> times its memory was taken (given back 5 s after the last read), <code translate="no">no_heap</code> looks that found no room (one each 200 ms while short), <code translate="no">busy</code> reads that found it locked (from the card), <code translate="no">errors</code> card errors filling it; <code translate="no">settings_store</code> where the settings are kept: <code translate="no">card</code> (<code translate="no">/opendmd.json</code>, see Settings), <code translate="no">nvs (no card)</code>, or <code translate="no">nvs (card write failed: …)</code> (technical: an app showing it says "Settings are kept on the card")</td>
+</tr>
+<tr>
+<td><code translate="no">reset_reason</code>, <code translate="no">reset_note</code></td>
+<td><code translate="no">poweron</code>, <code translate="no">software</code>, <code translate="no">panic</code>, <code translate="no">interrupt watchdog</code>, <code translate="no">task watchdog</code>, <code translate="no">brownout</code>, <code translate="no">external</code>, …; why this boot's restart was made in plain words — <code translate="no">"card failure"</code>, <code translate="no">"different card"</code>, <code translate="no">"restarted on request"</code>, <code translate="no">"restarted to apply a card speed change"</code>, <code translate="no">"crashed (panic)"</code>, <code translate="no">"restarted without a recorded reason"</code>, … — or null after a power-on. On an ESP32-S3, a note starting <code translate="no">power-safe:</code> means the panel was not started this boot: three brownout resets in a row, each soon after start-up, left it off (the power supply dipped repeatedly; a weak USB supply can do this too), and WiFi's TX power stays capped that boot; any other restart tries it again</td>
+</tr>
+<tr>
+<td><code translate="no">restarts</code></td>
+<td>the last 8 restarts, newest first (this boot's first), kept across restarts, cleared by a power-on (and once by the first boot of a firmware whose record layout changed, as the one after 1.1.0-beta.3 did: it added <code translate="no">activity</code>): <code translate="no">{reason, reset, uptime_s, heap_free, largest, where?, activity?}</code>. <code translate="no">reason</code>: <code translate="no">api_reboot</code>, <code translate="no">firmware_update</code>, <code translate="no">ap_timeout</code> (setup network timed out), <code translate="no">card_full_speed</code>, <code translate="no">card_speed</code>, <code translate="no">fresh_heap</code> (playlist index needed a fresh heap), <code translate="no">wifi_heap</code> (the WiFi was kept down about 10 minutes, in one outage, for want of memory: restarted to rejoin), <code translate="no">wifi_stuck</code> (the WiFi stayed down an hour: restarted to rejoin), <code translate="no">panel_trial</code>, <code translate="no">card_failure</code>, <code translate="no">new_card</code>, <code translate="no">card_lost</code> (SPI device lost), <code translate="no">card_retry</code>, <code translate="no">panic</code>, <code translate="no">stack_overflow</code>, <code translate="no">diag_abort</code> (a <code translate="no">diag-heap</code> build's heap check), or, when the restart wrote nothing, from the reset alone: <code translate="no">power_on</code> (also the EN/reset button: the ESP32 reports it as a power-on, and the list starts again), <code translate="no">brownout</code>, <code translate="no">unrecorded</code> (a software restart), <code translate="no">unrecorded_crash</code>. <code translate="no">reset</code>: the chip's reset after it (<code translate="no">reset_reason</code>'s words; null if no boot has seen it yet). <code translate="no">uptime_s</code>, <code translate="no">heap_free</code>, <code translate="no">largest</code>: when it was written (for <code translate="no">unrecorded</code>/<code translate="no">unrecorded_crash</code>/<code translate="no">brownout</code>, the last heartbeat's, ≤ 30 s earlier; null when unknown; <code translate="no">largest</code> null for <code translate="no">panic</code>, <code translate="no">stack_overflow</code> and <code translate="no">diag_abort</code>, which do not walk the heap). <code translate="no">where</code>: a panic's <code translate="no">file:line message</code> (message ≤ 48 B), the overflowing task (<code translate="no">task &lt;name&gt;</code>), the heap check's site, for <code translate="no">card_failure</code> the last card transfer that failed (<code translate="no">write CMD25 sector 123456 x8 at 40000 kHz: ESP_ERR_TIMEOUT</code>, as <code translate="no">sd.io_error</code>), or for <code translate="no">unrecorded_crash</code> the last failed allocation if it came at most 35 s before the last heartbeat or after it (up to ~65 s before the crash; it may have been a deliberate, handled probe): <code translate="no">last failed alloc: 280 B in main at 21240 s, 9676 B free (the abort)</code>, its size, the task that asked (<code translate="no">main</code> is the display loop, <code translate="no">isr</code> an interrupt), its uptime second and the free heap then; <code translate="no">(the abort)</code> when Rust's out-of-memory abort followed it (the firmware's alloc error hook saw it and kept it), <code translate="no">(maybe a probe)</code> for a failure the code may have handled (the crash then had another cause, or a firmware before this one). Its second equal to <code translate="no">uptime_s</code> (the same second as the last heartbeat) points at the heartbeat itself: up to 1.1.0-beta.3 the heartbeat built its line from a dozen strings on the display task, and on a heap in small pieces one of them was the allocation that failed (a test panel on 1.1.0-beta.2: 280 B, the card builder's part, the heap at 9,676 B free in pieces of at most 432 B); the heartbeat now logs a short line without the heap when the largest block is under 8 KB. <code translate="no">activity</code>: what was going on, as one string (<code translate="no">wifi up, builder, 1 stream, 3 reconnect tries</code>): the WiFi (<code translate="no">wifi up</code>, <code translate="no">connecting</code>, <code translate="no">scanning</code>, <code translate="no">setup network</code>, <code translate="no">waiting for heap</code>, <code translate="no">down</code>), then any of <code translate="no">builder</code> (the card builder mid-file), <code translate="no">fat index</code> (its build running), <code translate="no">transition</code>, <code translate="no">index in RAM</code>, <code translate="no">N stream(s)</code> (transfers on the file task), <code translate="no">N upload(s)</code>, <code translate="no">N card error(s)</code> and <code translate="no">N reconnect tries</code> this run; for an <code translate="no">unrecorded_crash</code> the failed allocation's moment when it is the one named, else the last heartbeat's; absent when not known. A crash boot keeps the crashed run's last log lines: <code translate="no">GET /api/log/last</code></td>
+</tr>
+<tr>
+<td><code translate="no">overrides</code></td>
+<td>as in "Fields that recur"</td>
+</tr>
+<tr>
+<td><code translate="no">mode</code>, <code translate="no">mode_until</code></td>
+<td><code translate="no">normal</code>, <code translate="no">dim</code> or <code translate="no">off</code> (night mode); until <code translate="no">"HH:MM"</code></td>
+</tr>
+<tr>
+<td><code translate="no">time</code>, <code translate="no">tz</code>, <code translate="no">time_synced_s</code></td>
+<td><code translate="no">"HH:MM"</code> (null before network time); zone name; seconds since the last sync</td>
+</tr>
+<tr>
+<td><code translate="no">wake_until</code></td>
+<td>while <code translate="no">/api/wake</code> holds the schedule off, <code translate="no">"HH:MM"</code></td>
+</tr>
+<tr>
+<td><code translate="no">schedule</code></td>
+<td><code translate="no">{rule, set, until}</code>: the rule in force (by position), its playlist, its end</td>
+</tr>
+<tr>
+<td><code translate="no">cache</code></td>
+<td><code translate="no">{state, prepared, total}</code>, see <code translate="no">GET /api/cache</code></td>
+</tr>
+<tr>
+<td><code translate="no">connect</code></td>
+<td>Remote control, in a build with it (<code translate="no">features</code> has <code translate="no">"connect"</code>): <code translate="no">{enabled, registered, state, since_s, opened, reconnects, resumed, handshake_ms, refused, too_old, watched, last_error, last_error_s, waiting}</code>, as <code translate="no">GET /api/connect</code> (see "Remote control")</td>
+</tr>
+<tr>
+<td><code translate="no">context</code></td>
+<td>Follow RePlayOS: <code translate="no">{source:"replayos", enabled, state, system, platform, console, game, matches, since, seen, step, error}</code>; <code translate="no">state</code> <code translate="no">off</code>, <code translate="no">unreachable</code>, <code translate="no">attract</code>, <code translate="no">starting</code>, <code translate="no">game</code>, <code translate="no">cooldown</code>, for <code translate="no">since</code> s; <code translate="no">seen</code>: s since the box last answered a poll (null: not since the address was set; both null in the events)</td>
+</tr>
+<tr>
+<td><code translate="no">look</code>, <code translate="no">glow</code>, <code translate="no">glow_held</code></td>
+<td>tint and glow as applied; bytes the glow holds</td>
+</tr>
+<tr>
+<td><code translate="no">boot_formula</code></td>
+<td>null (no Formula as the start-up show this boot, or <code translate="no">boot_show</code> <code translate="no">off</code>), or <code translate="no">{"played": true}</code>, or <code translate="no">{"played": false, "error": why}</code> once the wordmark played in its place (<code translate="no">{"played": false}</code> alone while a card Formula is waited for)</td>
+</tr>
+<tr>
+<td><code translate="no">formula_look</code></td>
+<td>null, or the formula drawn over what plays: <code translate="no">{"source": "setting"\|"over_gif", "held": bytes (0: no room, the picture goes up as it is), "frame_us": mean render, "frame_ms": its own frame time (0: it follows the picture), "jit": as</code>now_playing.formula.jit<code translate="no">, for the look's kernel}</code>, with <code translate="no">"error"</code> when the saved <code translate="no">look_formula</code> can no longer be drawn (e.g. after a firmware change)</td>
+</tr>
+<tr>
+<td><code translate="no">max_brightness</code>, <code translate="no">brightness_safe_max</code>, <code translate="no">safe_start_until</code></td>
+<td>the saved ceiling; the safe default (144); uptime second the start-up limit ends (null after)</td>
+</tr>
+<tr>
+<td><code translate="no">scan</code></td>
+<td>null when the firmware cannot read the panel's scan position; else <code translate="no">{row_us, sync, blits, torn, in_pair, waited, wait_us, wait_max_us, gave_up, split_on, split, split_ok, unsplit, spin_us, retimed, beam}</code>, counts since boot: <code translate="no">row_us</code> one row pair's share of the measured refresh (µs), <code translate="no">sync</code> = <code translate="no">panel_sync</code>; of the <code translate="no">blits</code>, <code translate="no">torn</code> left a seam (a row pair shown complete a refresh after another) and <code translate="no">in_pair</code> wrote a pair while it was being scanned; with <code translate="no">panel_sync</code>, <code translate="no">waited</code> waited for the scan (<code translate="no">wait_us</code> in all, wrapping; <code translate="no">wait_max_us</code>) and <code translate="no">gave_up</code> could not within the frame's time; with <code translate="no">panel_split</code> (<code translate="no">split_on</code>), <code translate="no">split</code> blits went up in two passes, <code translate="no">split_ok</code> of them with the bottom exactly one refresh after the top, and <code translate="no">unsplit</code> went up whole for want of time; <code translate="no">spin_us</code> the waits' busy part (µs in all, wrapping; the rest is asleep); <code translate="no">retimed</code> Formula frames whose tick came half a frame or more late, so the Formula's schedule restarted from the tick; <code translate="no">beam</code> racing the beam, the way Formulas play (a Formula's frames drawn in the panel's row-pair order, each pair written as soon as it is drawn, behind the scan, on the panel's refresh: every refresh for a 100 fps or <code translate="no">smooth</code> Formula, every 2nd for 50 fps; the governor holds a heavy one to every 2nd, 4th …; at a fast refresh (a panel timing of 212 Hz or faster) any whole number of refreshes, 50 fps keeping its 125 Hz frame rate (every 4th at 250 Hz), and no second pass (<code translate="no">split.second</code> stays 0); not a Formula's first frame, its JIT check, a <code translate="no">rate</code> formula, under the glow or a formula look, or while a transition runs: those go up as GIFs do): <code translate="no">{frames, late_frames, late_pairs, late_starts, retargets, waits, pair_waits, wait_us, write_us, pair_us, first_us, last_us, unread, split, blitted, mode_flips, lag_lo, lag_hi, interval}</code> — raced Formula frames, those with a pair written past its window (<code translate="no">late_pairs</code> in all: each shows a refresh late, a seam for that refresh), the starts past their window's late edge and of them those moved to the next refresh instead (a Formula held for two refreshes or more: over 1 late frame in 1,024 holds one whose own frame time is over three quarters of its budget for 2 for ~4,096 frames; a lighter one keeps its rate), frames that waited for their window at the start and pairs that waited for theirs (<code translate="no">wait_us</code> in all, wrapping), the µs spent writing pairs and in the pair hook altogether, writes included (both wrapping), the running means of when a frame's first and last pair are drawn (µs after its start), and frames not raced because the scan could not be read; <code translate="no">split</code> with <code translate="no">panel_split</code> (each raced frame's rows 16-31 shown a refresh after its rows 0-15, as a GIF's): <code translate="no">{on, carried, second, heavy, whole_pairs, bursts, late, pass_us, pass_write_us, spin_us, flushes, pass_missed, whole_for_loop, late_after_pass, pass_lost}</code> — raced frames whose bottom rows went up with the next frame's (a Formula drawn every refresh), in a second pass after the frame (every 2nd refresh or slower) or whole because the pass would not leave the next frame its time (its rows plus the loop's work before them plus 3.5 ms within the hold less a refresh, and rows of a refresh at most; entered after 8 such frames in a row, left at the first without and not entered again for 64), pairs sent whole in a split frame, the passes' bursts and their bottom rows written past their window (each shows a refresh late), µs in the passes (waits included, wrapping), writing in them and spinning in them (between frames: not in the Formula's render time), the times rows still waiting went up with another picture (a GIF, a transition, a pause), bottom rows a second pass had not written when the next frame began (it runs in the loop's sleep between frames, never inside a frame; they go up with that frame's pairs), frames sent whole because the loop had work coming (a settings write waits for one and the two after it go whole, the frames while the next file is stepped ahead and the last before a turn's end), starts late right after a pass step that ran past the loop's planned wake, and passes cut short by the scan lost (their rows written at once). A frame whose start is late, or whose tick is behind its due time so that the next frame comes too soon for the pass, goes whole. <code translate="no">blitted</code>: a Formula's frames the scan would have overtaken however they started (rows too slow for one refresh's windows), drawn whole and blitted paced instead (no split: raced frames that slow go whole too), locked onto the middle of a refresh, held a whole number of refreshes (not in <code translate="no">frames</code>); <code translate="no">mode_flips</code> the changes between raced and blitted; <code translate="no">lag_lo</code>, <code translate="no">lag_hi</code> the running means of how far a raced frame's pairs lag a line drawn at the scan's pace (µs; their spread beyond an even pace is what makes rows uneven); <code translate="no">interval</code> <code translate="no">{n, sum, sumsq, max}</code> the intervals between a Formula's frames as shown (raced: their target refreshes; blitted: their paced blit's), in tenths of a refresh, <code translate="no">sum</code> and <code translate="no">sumsq</code> wrapping, <code translate="no">max</code> the longest since the last read. The ESP32-S3 preview runs its panel double-buffered by default (no scan to race, so no <code translate="no">row_us</code>): <code translate="no">{buffers: 2, refresh_us, flips, flips_skipped, switched, flip_waits, flip_wait_us, flip_wait_max_us, flips_late, flips_late_wrap, flip_timeouts, back_hits, copied_pairs, shown, fb_bytes, desc_bytes, heap, beam}</code> — frames presented (<code translate="no">flips</code>; <code translate="no">flips_skipped</code> with nothing new written), switches seen (the DMA on the new buffer), pushes that waited for the last switch (<code translate="no">flip_wait_us</code> in all, wrapping; the longest), switches seen after the refresh they were due in (<code translate="no">flips_late_wrap</code>: flips asked in the descriptor ring's last two descriptors, whose link the DMA may already have read: a refresh later, expected), never seen, writes that found the DMA on the buffer being written (always 0), row pairs copied across, <code translate="no">shown</code> <code translate="no">{"1","2","3+"}</code> how many refreshes each frame was shown (from its switch to the next), each buffer's and descriptor ring's bytes and the internal heap <code translate="no">{before, largest_before, after, largest_after}</code> the driver's start; single-buffered (NVS <code translate="no">panel_bufs</code> 1, or too little heap) it is <code translate="no">buffers: 1, buffers_why, heap</code> before the fields above</td>
+</tr>
+<tr>
+<td><code translate="no">display</code></td>
+<td>how the display loop kept its time, since boot: <code translate="no">{wakes, wake_late, wake_max_us, spin_us, publish_skipped, status_lock_us, status_build_us, status_cached, pre_start, commands}</code> — the loop's wakes, those over 100 µs after their time and the worst since boot (µs), the µs it spun waiting for its frame (it blocks until 0.4 ms before, then spins), frames whose status publish was skipped because a status read held it (the display never waits for one), the last status read's time holding that lock (a copy) and building in all (µs), status reads answered from the last answer (it is reused for 100 ms); <code translate="no">pre_start {n, us, mean_us, max_us, spikes}</code> a raced frame's time from the wake to its start (the loop's work, the tick, the frame's steps and draw stage; <code translate="no">spikes</code> over its running mean by 300 µs; <code translate="no">loop</code> and <code translate="no">frame</code> <code translate="no">{mean_us, spikes}</code>, a psi-probe build's only, the same split at the tick's start: the loop's own work before it, and the tick to the rows); <code translate="no">commands {n, us, max_us}</code> the loop's handling of what the HTTP handlers asked (loops that had any, µs in all, the longest); <code translate="no">buffers</code> where the display's hot memory is (a measurement: each <code translate="no">{at, bytes, pool}</code> or <code translate="no">null</code>, <code translate="no">pool</code> IDF's SRAM pool such as <code translate="no">SRAM2/15</code> or <code translate="no">SRAM1/7</code>): <code translate="no">formula</code> (the playing Formula's program and VM scratch), <code translate="no">ink</code>, <code translate="no">plane</code>, <code translate="no">kernel</code> (its JIT code), <code translate="no">arena</code> (<code translate="no">formula_arena</code>), <code translate="no">canvas</code>, <code translate="no">dma_rows</code> (the panel's DMA rows, <code translate="no">{at, end, bytes, pool, pool_end}</code>), <code translate="no">dma_desc</code>; <code translate="no">arena</code> <code translate="no">{hits, busy}</code> while <code translate="no">formula_arena</code> is in force, else <code translate="no">null</code>; <code translate="no">card_read_max_us</code> the display's longest single card read since the last <code translate="no">?take_read_max=1</code>; <code translate="no">uploads</code> <code translate="no">{paced, rate_kb_s, paced_ms, on_pct}</code>: uploads are read at <code translate="no">rate_kb_s</code> at most while a Formula plays near its frame budget (its mean render over <code translate="no">on_pct</code> % of the frame time, 60 by default, until 10 points under), full speed otherwise; <code translate="no">paced_ms</code> the time slept for it since boot. A dev field of <code translate="no">PUT /api/config</code>, <code translate="no">pace_on_pct</code> (1..100, live only, never saved), moves the start for a test</td>
+</tr>
+<tr>
+<td><code translate="no">?pools=1</code></td>
+<td>answers <code translate="no">{"pools":{"SRAM2/15":{used, blocks, free}, …}}</code> instead of the status: one walk of the heap, bytes in use and free per SRAM pool (a measurement)</td>
+</tr>
+<tr>
+<td><code translate="no">?take_read_max=1</code></td>
+<td>answers <code translate="no">{read_max_us, open_max_us}</code> instead of the status: the display's longest card read and open since the last ask, then both start again from 0</td>
+</tr>
+</tbody>
+</table>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/status | jq .now_playing
+</code></pre>
+<h3 id="get-apiloglast">GET /api/log/last<a class="headerlink" href="#get-apiloglast" title="Permanent link">#</a></h3>
+<p>The last crash's log lines: on a boot out of a crash (a panic, a stack
+overflow, a watchdog, an out-of-memory abort), the newest ~1.7 KB of the
+crashed run's console log, kept in RTC memory across the reset, oldest
+first (the oldest cut at its start, <code translate="no">...</code>, when it does not fit whole),
+colour codes removed, under one or three <code translate="no">#</code> lines naming the
+restart (its <code translate="no">restarts[]</code> sequence number, also the <code translate="no">X-Restart</code> header),
+what was going on, and for an unrecorded crash the last failed allocation
+in full: its size, heap caps (<code translate="no">MALLOC_CAP_*</code>), task, time to the
+millisecond, free heap, and up to 12 return addresses from the allocator up
+(<code translate="no">addr2line -pfiaC -e &lt;the release's ELF&gt; &lt;addresses&gt;</code> names them; the
+first few are the allocator's own frames). Kept until the next crash or a
+power-on; also kept on a <code translate="no">wifi_heap</code> or <code translate="no">wifi_stuck</code> restart (one <code translate="no">#</code> line). <code translate="no">text/plain</code>
+with <code translate="no">X-Content-Type-Options: nosniff</code>; the log is sent from where it is
+kept, no copy (its headers take a few small strings). <code translate="no">404</code> when
+no crash has left any.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/log/last
+</code></pre>
+<h3 id="get-apiexists">GET /api/exists<a class="headerlink" href="#get-apiexists" title="Permanent link">#</a></h3>
+<p><code translate="no">?path=&lt;card path&gt;</code>: whether a file or directory exists, its size.</p>
+<p>Reply: <code translate="no">{"path","exists","size","is_dir"}</code>; <code translate="no">size</code> in bytes, null for a
+directory or a miss.</p>
+<p>Errors: <code translate="no">400</code> no <code translate="no">path=</code>, or not card-absolute.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s &quot;$DMD/api/exists?path=/filelist.txt&quot;
+</code></pre>
+<h3 id="post-apitestclock">POST /api/test/clock<a class="headerlink" href="#post-apitestclock" title="Permanent link">#</a></h3>
+<p>Only in the emulator's Connect image (the <code translate="no">connect-test</code> feature; a release,
+a beta and every other build have no such route): <code translate="no">?unix=N</code> sets the
+panel's clock to N seconds since 1970, so the lane can step it back in the
+middle of a Formula's add (protocol 5.7); <code translate="no">?date_fail=1</code> instead makes the
+next landing's dating fail, <code translate="no">?land_hold=N</code> makes the next landing hold
+its Formula claimed N ms (at most 10,000) after its checks (with
+<code translate="no">&amp;at=between</code>: between its two renames, where a restart is a power cut), so
+the lane can race other writers and adds with it, and
+<code translate="no">?land_fail=task|card|rename1|rename2|aside|rename_in</code> makes the next landing
+fail once at that step (its task not made, the card read back, a new
+Formula's first or second rename, a refill's moving the stale <code translate="no">.psb</code> aside
+or renaming the new one in). <code translate="no">200 {"ok":true}</code>; none of them: <code translate="no">400</code>. It logs <code translate="no">clock-test: …</code>, which <code translate="no">tools/release-test-features-check.sh</code>
+refuses in a release image.</p>
+<h3 id="get-apitestcard-io">GET /api/test/card-io<a class="headerlink" href="#get-apitestcard-io" title="Permanent link">#</a></h3>
+<p>Only in the emulator's Connect image (<code translate="no">connect-test</code>): the card I/O the
+network worker has done itself since boot, <code translate="no">{"reads":N,"writes":N,"dirs":N,"verifies":N}</code>
+(sector transfers, directory opens; and <code translate="no">verifies</code>, the gallery signature checks run), so the lane can show a refused remote
+command touched no card at all.</p>
+<h3 id="post-apireboot">POST /api/reboot<a class="headerlink" href="#post-apireboot" title="Permanent link">#</a></h3>
+<p>Replies <code translate="no">{"ok":true,"rebooting":true}</code>, stops any card write, restarts.
+Test hooks, in <code translate="no">bench</code> builds only (a release has none): <code translate="no">?sd_fail=N</code>
+(next N card mounts fail), <code translate="no">?sd_io_fail=N&amp;sd_io_boots=B</code> (N card reads
+fail on each of B boots), <code translate="no">?sd_fallback=clear</code> (forget the card's slow
+clock at the next boot; see <code translate="no">POST /api/card/full-speed</code> for the live way),
+<code translate="no">?panic=1</code> (replies <code translate="no">{"ok":true,"panicking":true}</code>, then panics on purpose;
+<code translate="no">reset_reason</code> in <code translate="no">/api/status</code> reads <code translate="no">panic</code> after the restart, and
+<code translate="no">restarts[0]</code> is <code translate="no">{"reason":"panic", "where":"http.rs:… test panic …"}</code>), and
+<code translate="no">?overflow=1</code> (replies <code translate="no">{"ok":true,"overflowing":true}</code>, then overwrites the
+httpd task's stack canary so FreeRTOS's overflow check fires; <code translate="no">restarts[0]</code>
+is <code translate="no">{"reason":"stack_overflow", "where":"task httpd"}</code>).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X POST $DMD/api/reboot
+</code></pre>
+<h3 id="post-apicardformat">POST /api/card/format<a class="headerlink" href="#post-apicardformat" title="Permanent link">#</a></h3>
+<p>Formats the card FAT32, erasing it: <code translate="no">{"confirm":true}</code>, only for a card
+that mounts but cannot be read (<code translate="no">sd.readable</code> false: exFAT). <code translate="no">202</code> <code translate="no">{"ok":true,"formatting":true}</code>; <code translate="no">sd.formatting</code>
+until done (~a minute for 64 GB), then <code translate="no">sd.readable</code> true or
+<code translate="no">sd.format_error</code>. <code translate="no">400</code> no <code translate="no">confirm</code>; <code translate="no">409</code> no card, a readable one, or a
+format running.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/card/format --json '{&quot;confirm&quot;:true}'
+</code></pre>
+<h3 id="post-apicardfull-speed">POST /api/card/full-speed<a class="headerlink" href="#post-apicardfull-speed" title="Permanent link">#</a></h3>
+<p>"Try full speed again": forgets this card's slow clock (<code translate="no">sd.fallback</code>) and
+returns it to 40 MHz, in place (no restart) when a card is in; with
+<code translate="no">card_speed</code> <code translate="no">fast</code> it is then checked again, and slowed again at the first
+error. <code translate="no">{"ok":true,"applied":"now","clock_khz":40000}</code>; <code translate="no">"applied":
+"at_mount"</code> with no card; <code translate="no">"restart"</code> (with <code translate="no">"rebooting":true</code>) only if the
+clock could not be changed in place. <code translate="no">409</code> when <code translate="no">card_speed</code> is <code translate="no">safe</code>. Test
+hook (bench builds; a release ignores it): <code translate="no">?test_errors=N</code> fails the next N card transfers at full speed (the
+check is skipped), to watch <code translate="no">fast</code> slow a good card down.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X POST $DMD/api/card/full-speed
+</code></pre>
+<h2 id="settings">Settings<a class="headerlink" href="#settings" title="Permanent link">#</a></h2>
+<p><strong>Where they are kept.</strong> The settings that belong to what plays travel
+with the card, in <code translate="no">/opendmd.json</code> at its root: brightness and its
+ceiling, dwell, shuffle, platforms, the playlist (<code translate="no">set</code>), the time zone,
+the schedule, transition, <code translate="no">auto_prepare</code>, Follow RePlayOS on/off and its
+host, attract, look, glow, <code translate="no">look_formula</code>, <code translate="no">boot_show</code>, <code translate="no">boot_formula</code>, <code translate="no">panel_sync</code>,
+<code translate="no">panel_split</code>, <code translate="no">formula_jit</code>, <code translate="no">formula_arena</code>, <code translate="no">beta_updates</code>, <code translate="no">network</code>. A change is
+on the card the moment it is saved, whatever plays. The device keeps the
+rest itself, never on the card: the WiFi details and name, the
+location (<code translate="no">lat</code>, <code translate="no">lon</code>), the API key and the RePlayOS code (secrets), the
+card's clock and its slow-clock record, and the panel timing. The
+location is never in <code translate="no">/api/status</code> or a link either. It also keeps a copy of everything, what it
+runs on until a card is read and with no card at all.</p>
+<p>The file is JSON, by the names below, sealed with a last member <code translate="no">"crc"</code>;
+it is saved as <code translate="no">opendmd.json.new</code>, then the old one becomes
+<code translate="no">opendmd.json.bak</code> and the new one takes its name, so a power cut leaves
+the old settings or the new. It may be edited on a PC (the seal is then
+ignored): a value the device would refuse over the API is kept as it was,
+with a log line. A card from another display brings its settings; this
+display's WiFi and secrets stay. A card without the file gets one, from
+the settings in force, when it is first read. Copying the pack onto a
+card, or formatting it, leaves no settings file: the next boot writes one.</p>
+<h3 id="get-apiconfig">GET /api/config<a class="headerlink" href="#get-apiconfig" title="Permanent link">#</a></h3>
+<p>The saved settings (never the WiFi password or the RePlayOS code).</p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type, default</th>
+<th>meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code translate="no">wifi_ssid</code></td>
+<td>string</td>
+<td>network to join</td>
+</tr>
+<tr>
+<td><code translate="no">wifi_pass_set</code></td>
+<td>bool</td>
+<td>a password is saved (write it as <code translate="no">wifi_pass</code>)</td>
+</tr>
+<tr>
+<td><code translate="no">wifi_eap_user</code></td>
+<td>string, <code translate="no">""</code></td>
+<td>a work or school network's username (802.1X, WPA-Enterprise: see "Network"); <code translate="no">""</code>: none (WPA2/WPA3 Personal or open)</td>
+</tr>
+<tr>
+<td><code translate="no">wifi_eap_identity</code></td>
+<td>string, <code translate="no">""</code></td>
+<td>its outer (anonymous) identity, if the network gives one (<code translate="no">anonymous@example.edu</code>); <code translate="no">""</code>: the username</td>
+</tr>
+<tr>
+<td><code translate="no">wifi_eap_ttls</code></td>
+<td><code translate="no">mschapv2</code></td>
+<td>TTLS's inner method: <code translate="no">mschapv2</code>, <code translate="no">pap</code>, <code translate="no">mschap</code> or <code translate="no">chap</code> (PEAP's is always MSCHAPv2)</td>
+</tr>
+<tr>
+<td><code translate="no">brightness</code></td>
+<td>0..=<code translate="no">max_brightness</code>, 96</td>
+<td>panel brightness</td>
+</tr>
+<tr>
+<td><code translate="no">max_brightness</code></td>
+<td>16..=255, 144</td>
+<td>the ceiling <code translate="no">brightness</code> may not pass</td>
+</tr>
+<tr>
+<td><code translate="no">dwell_min</code>, <code translate="no">dwell_max</code></td>
+<td>seconds, 1 and 30</td>
+<td>how long a file in a playlist stays up: whole loops until <code translate="no">dwell_min</code> has passed, cut off at <code translate="no">dwell_max</code>; a <code translate="no">loop forever</code> Formula <code translate="no">dwell_max</code> (below 1 reads as 1; <code translate="no">dwell_max</code> ≥ <code translate="no">dwell_min</code>, else <code translate="no">400</code>)</td>
+</tr>
+<tr>
+<td><code translate="no">shuffle</code></td>
+<td>bool, true</td>
+<td>shuffle the playlist</td>
+</tr>
+<tr>
+<td><code translate="no">platforms</code></td>
+<td>string, <code translate="no">""</code></td>
+<td>comma-separated platform prefixes to play, e.g. <code translate="no">"MD,SNES"</code>; empty = all</td>
+</tr>
+<tr>
+<td><code translate="no">set</code></td>
+<td>string, <code translate="no">""</code></td>
+<td>the playlist (see "Fields that recur")</td>
+</tr>
+<tr>
+<td><code translate="no">hostname</code></td>
+<td>string, <code translate="no">"opendmd"</code></td>
+<td>name on the network (<code translate="no">opendmd.local</code>): 1-32 of <code translate="no">a-z 0-9 -</code>, no <code translate="no">-</code> at either end (lowercased)</td>
+</tr>
+<tr>
+<td><code translate="no">tz</code>, <code translate="no">tz_name</code></td>
+<td>strings, <code translate="no">"UTC0"</code>, <code translate="no">"UTC"</code></td>
+<td>POSIX time zone (<code translate="no">GMT0IST,M3.5.0/1,M10.5.0</code>, ≤ 64 bytes, not empty); its display name (≤ 64 bytes)</td>
+</tr>
+<tr>
+<td><code translate="no">transition</code></td>
+<td><code translate="no">dissolve</code></td>
+<td><code translate="no">dissolve</code>, <code translate="no">wipe_left</code>, <code translate="no">wipe_right</code>, <code translate="no">wipe_down</code>, <code translate="no">wipe_up</code>, <code translate="no">blinds</code>, <code translate="no">push</code>, <code translate="no">fade</code>, <code translate="no">none</code></td>
+</tr>
+<tr>
+<td><code translate="no">transition_ms</code></td>
+<td>20..=2000, 400</td>
+<td>transition length</td>
+</tr>
+<tr>
+<td><code translate="no">auto_prepare</code></td>
+<td><code translate="no">idle</code></td>
+<td>prepare copies by itself: <code translate="no">idle</code> (only while the panel is dark or paused), <code translate="no">always</code> (also slowly while a prepared GIF plays), <code translate="no">off</code></td>
+</tr>
+<tr>
+<td><code translate="no">follow</code></td>
+<td>bool, false</td>
+<td>Follow RePlayOS</td>
+</tr>
+<tr>
+<td><code translate="no">follow_host</code></td>
+<td>string</td>
+<td>the RePlayOS box, <code translate="no">host</code> or <code translate="no">host:port</code> (≤ 64; the port 1-65535 in digits, else 400; RePlayOS's 55356 without one): an address, a DNS name or a <code translate="no">.local</code> name (mDNS)</td>
+</tr>
+<tr>
+<td><code translate="no">follow_code_set</code></td>
+<td>bool</td>
+<td>its code is saved (write it as <code translate="no">follow_code</code>, ≤ 64 bytes, one line)</td>
+</tr>
+<tr>
+<td><code translate="no">attract_set</code></td>
+<td>string or null</td>
+<td>the playlist shown in RePlayOS's menus; null = the current one</td>
+</tr>
+<tr>
+<td><code translate="no">attract</code></td>
+<td>string, <code translate="no">""</code></td>
+<td>only <code translate="no">""</code> (the playlist): anything else (<code translate="no">"clock"</code>, <code translate="no">"text:…"</code>, <code translate="no">"fx:…"</code>) is <code translate="no">400</code> (<code translate="no">attract must be "" (the playlist): the clock, the scrolling text and the built-in effects are gone; for a Formula (a clock is one), make a playlist of it and choose it as attract_set</code>). A <code translate="no">clock</code>, <code translate="no">text:…</code> or <code translate="no">fx:</code> value stored by an earlier firmware reads as <code translate="no">""</code>, with one log line at boot</td>
+</tr>
+<tr>
+<td><code translate="no">look</code></td>
+<td><code translate="no">colour</code></td>
+<td>tint: <code translate="no">colour</code> (<code translate="no">color</code>), <code translate="no">amber</code>, <code translate="no">red</code>, <code translate="no">green</code>, <code translate="no">blue</code>, <code translate="no">white</code></td>
+</tr>
+<tr>
+<td><code translate="no">glow</code></td>
+<td><code translate="no">off</code></td>
+<td>phosphor glow: <code translate="no">off</code>, <code translate="no">short</code>, <code translate="no">long</code></td>
+</tr>
+<tr>
+<td><code translate="no">look_formula</code></td>
+<td><code translate="no">""</code></td>
+<td>a formula drawn over everything that plays, before the tint and glow: <code translate="no">""</code>, a bundled Formula by name (<code translate="no">@formula:&lt;stem&gt;</code>), one of yours on the card (<code translate="no">/formulas/&lt;stem&gt;.psi</code>, maybe <code translate="no">?a=…</code>; built again once the card is mounted and whenever its <code translate="no">.psb</code> is written; cleared when the <code translate="no">.psi</code> is deleted) or inline, <code translate="no">@formula?psb=…</code> (≤ 2,048 B, else <code translate="no">413</code>: save it and set it by name; any Formula on a build without Formulas is a <code translate="no">400</code>, <code translate="no">Formulas aren’t in this firmware build</code>; one that does not compile, is too heavy to draw over GIFs (12 ms estimated), or covers the GIF entirely is a <code translate="no">400</code> with the reason, nothing saved). How it goes over the GIF is the formula's own <code translate="no">look [blend] [amount]</code> line (<code translate="no">look screen 40</code>: its colour put on the GIF with the screen blend, covering 40 %; no line, or <code translate="no">look</code> alone: the formula as it is, over at 100 %); its name is its <code translate="no">name "…"</code> line. The web app offers Formulas that declare <code translate="no">look</code></td>
+</tr>
+<tr>
+<td><code translate="no">network</code></td>
+<td><code translate="no">"on"</code></td>
+<td>WiFi at all, <code translate="no">"on"</code> or <code translate="no">"off"</code>, from the next boot (a change answers <code translate="no">reboot_required: true</code>). <code translate="no">"off"</code>: no WiFi driver, no station, no setup network, no mDNS or time sync, and no HTTP server: this API and the web app are unreachable, and the display plays its card. With no clock, the schedule and night mode do nothing, Follow RePlayOS does nothing, and a Formula that reads the time (<code translate="no">hour</code>, <code translate="no">minute</code>, <code translate="no">second</code>) does not play: a playlist moves past it, a look or start-up show of it is not drawn (none; the wordmark). Turned back on by the card's <code translate="no">/opendmd.json</code> (<code translate="no">"network": "on"</code>: the file is a patch, so a missing key changes nothing) or by Improv Serial's WiFi settings over USB (the installer's Connect to Wi-Fi), which joins the network, saves it with <code translate="no">network</code> on, answers and restarts. The card's value wins over the display's once the card is read. Anything else is a <code translate="no">400</code></td>
+</tr>
+<tr>
+<td><code translate="no">boot_show</code></td>
+<td><code translate="no">short</code></td>
+<td>start-up show: <code translate="no">off</code>, <code translate="no">short</code>, <code translate="no">full</code> (from the next boot)</td>
+</tr>
+<tr>
+<td><code translate="no">boot_formula</code></td>
+<td><code translate="no">""</code></td>
+<td>what the start-up show plays, from the next boot: <code translate="no">""</code>, the OpenDMD wordmark, or a Formula in its place, named as <code translate="no">look_formula</code> names one (a bundled Formula by name, one of yours on the card, <code translate="no">/formulas/&lt;stem&gt;.psi</code>, maybe <code translate="no">?a=…</code>, or inline <code translate="no">@formula?psb=…</code> ≤ 2,048 B, else <code translate="no">413</code>). It plays for <code translate="no">boot_show</code>'s length (none with <code translate="no">off</code>) and ends when the wordmark's show would, with the information line over it only when there is something to say (the setup network to join, a card problem, the address, "Updated to v…"; never the version), and the status card, the setup screen and the update notices take over from it as from the wordmark. One that does not compile, is too heavy for the show (12 ms estimated) or is not on the card is a <code translate="no">400</code> with the reason, nothing saved; one that no longer builds at boot (missing, broken, out of memory, no card, or the card not ready within half a second; a card that mounts later plays it from the next start) plays the wordmark, with <code translate="no">boot_formula.error</code> in the status saying why. Deleting its <code translate="no">.psi</code> clears it</td>
+</tr>
+<tr>
+<td><code translate="no">panel_sync</code></td>
+<td><code translate="no">true</code></td>
+<td>refresh-synchronised frames: each frame waits (within its slack before the next) for a point in the panel's scan where writing it shows no seam; applied at once. <code translate="no">/api/status</code> <code translate="no">scan</code> counts seams either way. Formulas race the beam either way (<code translate="no">scan.beam</code>)</td>
+</tr>
+<tr>
+<td><code translate="no">panel_split</code></td>
+<td><code translate="no">true</code></td>
+<td>with <code translate="no">panel_sync</code>: each frame's bottom half (rows 16-31) goes up a refresh after its top half. The panel lights rows r and r+16 together, top to bottom, so a frame shown whole is lit almost a refresh later at row 15 than at row 16 (moving edges step at the half line); split, the lighting time rises smoothly down all 32 rows. A frame whose next is due too soon for the second pass goes up whole. Formulas raced on the beam split the same way, with or without <code translate="no">panel_sync</code> (<code translate="no">scan.beam.split</code>); applied at once</td>
+</tr>
+<tr>
+<td><code translate="no">formula_jit</code></td>
+<td><code translate="no">true</code></td>
+<td>the narrow JIT for Formulas on the ESP32: a Formula's pixel stage compiled to machine code at its first frame, checked against the VM there, then drawing the same bytes faster. <code translate="no">false</code> is the kill switch: every Formula plays on the VM (a kernel held is let go at its next frame). <code translate="no">/api/status</code> <code translate="no">now_playing.formula.jit</code> says which draws</td>
+</tr>
+<tr>
+<td><code translate="no">formula_arena</code></td>
+<td><code translate="no">false</code></td>
+<td>a dev setting, in force from the next boot: a Formula's memory (its program and VM scratch, ink and paint planes, ~19 KB) from one block set aside at boot before the network starts, so it lands in the same SRAM pool every time (<code translate="no">display.buffers</code>; the A/B for the upload residual). Costs that block for the whole boot</td>
+</tr>
+<tr>
+<td><code translate="no">card_speed</code></td>
+<td><code translate="no">safe</code></td>
+<td>the card's SPI clock: <code translate="no">safe</code> (20 MHz), <code translate="no">fast</code> (40 MHz; at a card error, 20 MHz from then on for that card, changed in place with the transfer retried, so nothing restarts), <code translate="no">full</code> (API and bench only: always 40 MHz, never slowed; errors restart the display as a failing card does). 20 MHz is the default because the SD spec only promises SPI up to 25 MHz, and a marginal card at 40 MHz was measured returning wrong data with no error; at 20 MHz the card still reads several times faster than playback (tens of KB/s) or WiFi downloads (~300 KB/s) use it. Older firmware's <code translate="no">auto</code> reads as <code translate="no">safe</code></td>
+</tr>
+<tr>
+<td><code translate="no">beta_updates</code></td>
+<td><code translate="no">false</code></td>
+<td>"Get beta updates" (Settings › Updates): the web app's Check for updates reads <code translate="no">https://opendmd.dev/install/beta.json</code> (the newest release, beta or final) instead of <code translate="no">install/release.json</code> (the newest final release). The device only keeps the choice, so every browser sees the same one; turning it off installs nothing older (a display on a beta stays on it until a final release newer than it comes out)</td>
+</tr>
+<tr>
+<td><code translate="no">lat</code>, <code translate="no">lon</code></td>
+<td>numbers or null, null</td>
+<td>where the panel is, in degrees (north and east positive, two decimals: 0.01° is about 1 km), for the built-in inputs Formulas read: <code translate="no">daylight</code>, <code translate="no">sun.alt</code> and <code translate="no">season</code> need it (<code translate="no">moon.phase</code> and <code translate="no">yearday</code> need only the clock); both null when none is set</td>
+</tr>
+<tr>
+<td><code translate="no">panel</code></td>
+<td>object</td>
+<td>panel timing: <code translate="no">clk_phase</code> true (rising edge) or false, <code translate="no">latch_blanking</code> 1..=4 (1), <code translate="no">driver</code> <code translate="no">shiftreg</code>, <code translate="no">fm6126a</code>, <code translate="no">fm6124</code>, <code translate="no">icn2038s</code>, <code translate="no">mbi5124</code>, <code translate="no">dp3246</code>, <code translate="no">i2s_speed</code> 8, 16 or 20 (8): the data clock asked for, MHz, which the ESP32 runs at 10 MHz for 8 and 20 MHz for both 16 and 20 (the ESP32-S3 runs it as asked), <code translate="no">min_refresh</code> 30..=240 Hz (60): the least refresh the driver library's own sum must reach, which on the ESP32 is not the real refresh (the default's real refresh is 125 Hz: <code translate="no">/api/status</code> <code translate="no">refresh_us</code>; docs/firmware.md, Panel timing, lists what each pair gives)</td>
+</tr>
+<tr>
+<td><code translate="no">panel_now</code>, <code translate="no">panel_next</code>, <code translate="no">panel_trial_s</code></td>
+<td></td>
+<td>what runs; what a restart would run, else null; seconds until the trial reverts, else null</td>
+</tr>
+</tbody>
+</table>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/config
+</code></pre>
+<h3 id="put-apiconfig">PUT /api/config<a class="headerlink" href="#put-apiconfig" title="Permanent link">#</a></h3>
+<p>A partial update: only the fields to change, named as above (plus
+<code translate="no">wifi_pass</code>, and <code translate="no">follow_code</code>, <code translate="no">""</code> clearing it). Applied at once:
+brightness, look and glow repaint the panel; a transition applies from the
+next file; a new <code translate="no">set</code>, <code translate="no">platforms</code> or <code translate="no">shuffle</code> rebuilds the playlist in
+place; a new <code translate="no">hostname</code> at once (mDNS re-announces, status <code translate="no">mdns</code> says the
+name it took; DHCP sends it from the next lease renewal); a location at
+once (the sky's inputs are worked out again). WiFi changes take effect
+after a reboot. <code translate="no">formula_keep</code>, a setting older web apps send (and older
+<code translate="no">/opendmd.json</code> files hold), is taken with any value and ignored: what is
+played by hand always stays until something else plays.</p>
+<p>The location goes as a pair: <code translate="no">{"lat":51.51,"lon":-0.13}</code> sets it (rounded
+to 0.01°; <code translate="no">lat</code> −90..90, <code translate="no">lon</code> −180..180, else <code translate="no">400</code>),
+<code translate="no">{"lat":null,"lon":null}</code> clears it, and one without the other is a <code translate="no">400</code>
+(<code translate="no">lat and lon go together</code>).</p>
+<p>A work or school login goes with the WiFi: <code translate="no">wifi_eap_user</code> and
+<code translate="no">wifi_eap_identity</code> are at most 128 bytes each, one line (else <code translate="no">400</code>), and
+with a username <code translate="no">wifi_pass</code> (its password) is at most 128 bytes.</p>
+<p>Panel timing is tried: a <code translate="no">panel</code> object (any of its fields) runs for 60 s,
+then reverts unless <code translate="no">"panel_confirm":true</code> keeps it (<code translate="no">false</code> undoes it; with
+<code translate="no">panel</code>, it saves at once). <code translate="no">clk_phase</code> and <code translate="no">latch_blanking</code> apply live; the
+others at a restart, and revert with one. <code translate="no">"panel":null</code> saves the defaults.</p>
+<p>Reply: <code translate="no">{"ok":true, entries, index, index_ms, overrides,
+"brightness", "max_brightness", "reboot_required", "panel", …}</code> (the
+playlist fields as in "Fields that recur", the panel ones as above;
+<code translate="no">reboot_required</code>: a WiFi or panel change waits for a reboot). With
+<code translate="no">card_speed</code>, <code translate="no">card_speed_applied</code>: <code translate="no">now</code> (the clock changed in place),
+<code translate="no">at_mount</code> (no card in), <code translate="no">restart</code> (the clock could not be changed in place: saved, and the device restarts after the reply).</p>
+<p>Errors (nothing saved): <code translate="no">400</code> a value out of range or not one of the names
+(the message says which), e.g. <code translate="no">brightness N is above the maximum M; raise
+Maximum brightness first</code> (lowering <code translate="no">max_brightness</code> below the saved
+<code translate="no">brightness</code> lowers it too); <code translate="no">404 {"error":"set not found"}</code> the playlist
+does not open; <code translate="no">409</code> a confirm with no trial, or a taken <code translate="no">hostname</code> (below); <code translate="no">413</code> over 8 KB. With a
+card in, a new <code translate="no">platforms</code> (or a <code translate="no">set</code> change with a filter kept) is checked
+against the playlist that would be in force (a schedule rule's <code translate="no">set</code> if one
+applies) before anything is saved: one that would leave it empty is a <code translate="no">400</code>
+naming the filter; one whose playlist cannot be built at all is refused too
+(<code translate="no">500</code>, nothing saved). Follow RePlayOS's game and attract playlists are not
+checked up front; if a filter leaves nothing to play, Now says so and offers
+Clear filter.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X PUT $DMD/api/config --json '{&quot;brightness&quot;:64,&quot;transition&quot;:&quot;wipe_left&quot;,&quot;transition_ms&quot;:300}'
+curl -s -X PUT $DMD/api/config --json '{&quot;set&quot;:&quot;consoles&quot;,&quot;shuffle&quot;:true}'
+curl -s -X PUT $DMD/api/config --json '{&quot;panel&quot;:{&quot;clk_phase&quot;:false}}'
+curl -s -X PUT $DMD/api/config --json '{&quot;lat&quot;:53.35,&quot;lon&quot;:-6.26}'
+</code></pre>
+<h3 id="get-apiname-check">GET /api/name-check<a class="headerlink" href="#get-apiname-check" title="Permanent link">#</a></h3>
+<p><code translate="no">?name=kitchen</code>: does another device answer to <code translate="no">kitchen.local</code>? Asked over
+mDNS (a 1.2 s query; up to 3 s with the network worker busy): <code translate="no">{"name","valid","taken","by"}</code> (<code translate="no">by</code> its address;
+<code translate="no">taken</code> null if it could not ask: an invalid name, setup mode, the network
+busy; never for this display's own name). A taken <code translate="no">hostname</code> in <code translate="no">PUT
+/api/config</code> is a <code translate="no">409</code> <code translate="no">{"error":"name taken: …","name","by"}</code>.</p>
+<h3 id="post-apipaneltest">POST /api/panel/test<a class="headerlink" href="#post-apipaneltest" title="Permanent link">#</a></h3>
+<p>The guided panel-timing test: the panel shows four test pictures, each
+under A then B (2 s each, the letter in the bottom-right corner), and
+nothing plays. <code translate="no">{"setting":"clk_phase"}</code> (A rising, B falling) or
+<code translate="no">"latch_blanking"</code> (A as saved, B two more, at most 4; from 4, two fewer)
+starts or restarts it; <code translate="no">{"stop":true}</code> ends it. It also ends after 120 s
+or on any <code translate="no">PUT /api/config</code>; either way the saved timing and playback come
+back. Nothing is saved (<code translate="no">panel_now</code> stays the saved values): save the pick
+with <code translate="no">{"panel":{"&lt;setting&gt;":&lt;value&gt;},"panel_confirm":true}</code>
+(<code translate="no">panel_confirm</code> alone confirms a running trial, and the test is none:
+<code translate="no">409</code>). Reply: <code translate="no">{"ok":true, "setting","a","b",
+"left_s"}</code> (<code translate="no">a</code>, <code translate="no">b</code> as <code translate="no">panel</code>). <code translate="no">409</code> during a trial, with a change
+waiting for a restart, with the panel off for the night, or <code translate="no">clk_phase</code>
+on <code translate="no">mbi5124</code>/<code translate="no">dp3246</code>.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/panel/test --json '{&quot;setting&quot;:&quot;clk_phase&quot;}'
+</code></pre>
+<h3 id="get-apiwifiscan">GET /api/wifi/scan<a class="headerlink" href="#get-apiwifiscan" title="Permanent link">#</a></h3>
+<p>The networks in range (2.4 GHz, named, the strongest of each name), a
+couple of seconds' scan: <code translate="no">[{"ssid","rssi","channel","auth","secure"}]</code>,
+<code translate="no">rssi</code> in dBm. <code translate="no">auth</code> is <code translate="no">Open</code>, <code translate="no">WEP</code>, <code translate="no">WPA</code>, <code translate="no">WPA2</code>, <code translate="no">WPA/WPA2</code>,
+<code translate="no">WPA2-Ent</code> (a work or school network: 802.1X), <code translate="no">WPA3</code>, <code translate="no">WPA2/WPA3</code>,
+<code translate="no">WAPI</code>, or <code translate="no">Other</code> for a mode without a name here (WPA3-Enterprise among
+them). At most 24 names. It works in setup (access-point) mode too (the
+setup network runs as AP+STA for it). <code translate="no">504</code> if it takes over 12 s; <code translate="no">503</code> +
+<code translate="no">Retry-After: 5</code> when the heap is too low for a scan (under 16 KB free or no
+4 KB block: the WiFi driver holds every answering network on it until it is
+read), and an empty list if it got that low by the time the scan was due.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/wifi/scan
+</code></pre>
+<h2 id="files-and-gifs">Files and GIFs<a class="headerlink" href="#files-and-gifs" title="Permanent link">#</a></h2>
+<p>The card's files are served as they are:</p>
+<table>
+<thead>
+<tr>
+<th>method</th>
+<th>path</th>
+<th>what</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GET</td>
+<td><code translate="no">/gifs/…</code></td>
+<td>a GIF</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code translate="no">/sets/…</code></td>
+<td>a playlist (<code translate="no">/sets/&lt;name&gt;.txt</code>) or its overrides (<code translate="no">.meta</code>)</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code translate="no">/cache/…</code></td>
+<td>a prepared copy</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code translate="no">/formulas/…</code></td>
+<td>one of the user's Formulas (<code translate="no">/formulas/&lt;stem&gt;.psi</code>, written with <code translate="no">PUT /api/files/formulas/&lt;stem&gt;.psi</code>)</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code translate="no">/filelist.txt</code>, <code translate="no">/filelist.&lt;x&gt;</code></td>
+<td>a playlist at the card's root</td>
+</tr>
+</tbody>
+</table>
+<p>With a <code translate="no">Content-Length</code>. An image (<code translate="no">.gif</code>, <code translate="no">.png</code>, <code translate="no">.jpg</code>, <code translate="no">.webp</code>) goes
+out as its own type; anything else, playlists and <code translate="no">.meta</code> included, as
+<code translate="no">application/octet-stream</code> with <code translate="no">Content-Disposition: attachment</code>, so no
+card file can run as a page on the display's origin. Playlists and
+<code translate="no">.meta</code> are <code translate="no">no-cache</code>. A missing file is a <code translate="no">404</code>.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -O $DMD/gifs/Consoles/SNES_Super_Metroid_01.gif
+</code></pre>
+<h3 id="formulas-compiled-on-the-display">Formulas compiled on the display<a class="headerlink" href="#formulas-compiled-on-the-display" title="Permanent link">#</a></h3>
+<p>Each card Formula, <code translate="no">/formulas/&lt;stem&gt;.psi</code>, plays from its compiled file beside
+it, <code translate="no">/formulas/&lt;stem&gt;.psb</code> (what the web app writes when it saves one, or <code translate="no">psi
+build</code>). Once the display has mounted a card and started playing (GIFs play
+meanwhile), it checks the folder in one pass, before WiFi starts (the most
+memory a compile will have: a running display with WiFi up has too little
+for most), and compiles, one at a time, for 30 s at most, every
+<code translate="no">.psi</code> whose <code translate="no">.psb</code> is missing, older than its <code translate="no">.psi</code> (FAT's 2 s stamps) or for
+another version of the compiled format (<code translate="no">psi_abi</code>: the headers are read only
+when the version may have changed since the last check, which
+<code translate="no">/formulas/.psb-abi</code> records). Until one is ready a playlist skips it and a
+look or start-up show of it is not drawn; a look is built again once its
+<code translate="no">.psb</code> is written. The <code translate="no">.psb</code> is given the <code translate="no">.psi</code>'s date, so it stays current
+until the source changes. A source that does not compile is marked (its <code translate="no">.psb</code>
+holds the mark, which plays as "this Formula does not compile") and not tried
+again until it changes. A compile the memory cannot hold, or one a busy card
+put off, is tried again later: a finite number of retries (20, 30 s apart,
+with WiFi off; 2, 60 s apart, with it on; 2 s apart right after one that
+compiled), one compile each, the memory ones only once the heap has room;
+failing that, at the next start. A compile holds the card as a file transfer does: the playback
+cache's builder waits for it. A <code translate="no">.psb</code> refused where
+it plays (damaged, or another version's) is prepared again: by the next retry
+if one is due, else at the next start.
+While a <code translate="no">.psb</code> is being written, a <code translate="no">PUT</code>, <code translate="no">DELETE</code> or move of that Formula
+(or of <code translate="no">/formulas</code> itself) waits for it, up to 1 s, else <code translate="no">503</code> "the display
+is preparing this Formula; try again in a moment" (nothing done: ask again). It happens whether or not the network
+is on. The log has a line for each and a summary; the counts are
+<code translate="no">/api/status</code> <code translate="no">card_formulas</code>, set after the first pass and after each
+retry, and counted again ~2 s after any <code translate="no">PUT</code>, <code translate="no">DELETE</code> or move in
+<code translate="no">/formulas</code> (so a Formula deleted, or one the web app prepared, shows at once).
+A compile needs its stack and the source's largest list (its tokens) as two
+free blocks besides the memory it uses; one that can't have them is "short of
+memory" (the log says what it needs). <code translate="no">card_formulas.unprepared</code> counts the
+Formulas the display can't play until they are prepared: the web app, which has
+the same compiler, prepares them (writes each <code translate="no">.psb</code>) whenever it sees any.
+Another version's <code translate="no">.psb</code> is moved to <code translate="no">/formulas/.abi&lt;N&gt;/</code> before it is first
+compiled over, and a start of a version whose folder is there puts its
+unchanged files back instead of compiling (<code translate="no">docs/ota.md</code>). A compile keeps a
+heap reserve and stops after 5 s (or at the boot's 30 s), as short of memory;
+while the boot's pass compiles, the status card says "Preparing Formulas".</p>
+<h3 id="get-apifiles">GET /api/files<a class="headerlink" href="#get-apifiles" title="Permanent link">#</a></h3>
+<p><code translate="no">?dir=&lt;card path&gt;</code> (default <code translate="no">/</code>), <code translate="no">&amp;sizes=1</code> for sizes. A directory
+listing, streamed:</p>
+<p><code translate="no">{"dir":"/gifs","entries":[{"name","size","dir"}],"count":N,"sizes":bool}</code></p>
+<p><code translate="no">size</code> is null without <code translate="no">sizes=1</code>: each costs a directory scan, minutes for
+a folder of thousands. <code translate="no">404</code> no such directory.</p>
+<p><code translate="no">&amp;names=1</code> (a <code translate="no">/gifs/&lt;folder&gt;</code>, no <code translate="no">sizes</code>): the folder's file names from
+the card's names file (<code translate="no">/cache/.names</code>, written with the FAT index, and
+alone when an index has none; that folder's part read alone) and the
+changes since, with no folder walk, streamed: the same shape, sizes null,
+<code translate="no">"names":true</code>. When the names file can't be
+trusted (none yet, a folder added or removed since) it is a listing
+(no <code translate="no">"names"</code>). For naming a new file: a name taken since can still be
+met, which <code translate="no">PUT …?new=1</code> refuses.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s &quot;$DMD/api/files?dir=/sets&amp;sizes=1&quot;
+</code></pre>
+<h3 id="put-apifilespath">PUT /api/files/&lt;path&gt;<a class="headerlink" href="#put-apifilespath" title="Permanent link">#</a></h3>
+<p>Write a file anywhere on the card, the body its bytes; directories are
+created, a file replaced (the display moves off it first).</p>
+<p>Reply: <code translate="no">{"ok":true,"path":"/…","bytes":N}</code>.</p>
+<p><code translate="no">?new=1</code>: create only. <code translate="no">409</code> if the file is there (nothing written); a
+failed upload leaves no file.</p>
+<p>A playlist (<code translate="no">/filelist.*</code>, <code translate="no">/sets/*</code> but for a name starting with a dot)
+is installed as by <code translate="no">PUT /api/sets/&lt;name&gt;</code>, with its reply; a dot-file in
+<code translate="no">/sets/</code> (the web app's lists: <code translate="no">.smooth</code>, <code translate="no">.tags</code>, <code translate="no">.smart</code>) is a plain
+file, written whether or not anything is playing; an overrides file (<code translate="no">.meta</code>)
+rebuilds its playlist if in play. With a GIF, upload its prepared copy
+too, or forget the old one. The compiled file of the Formula that
+<code translate="no">look_formula</code> names (<code translate="no">/formulas/&lt;stem&gt;.psb</code>) rebuilds the look at once.
+One that doesn't build, or a deleted <code translate="no">.psb</code>, leaves the look off, with
+<code translate="no">formula_look.error</code> saying why, until a good <code translate="no">.psb</code> is written (the
+display short of memory just then tries again a second later).</p>
+<p>Errors: <code translate="no">400</code> the path is not allowed (below); <code translate="no">408</code> the body stalled;
+<code translate="no">409</code> with <code translate="no">?new=1</code>, the file exists; <code translate="no">503</code> busy, or the display did not let
+go of the file (retry).</p>
+<p><strong>Write paths</strong> (PUT, DELETE, move, <code translate="no">POST /api/cache/forget</code>) must stay on
+the card and be spelled the one way: no empty, <code translate="no">.</code> or <code translate="no">..</code> component
+(<code translate="no">gifs//x.gif</code>), none ending in a dot or a space (FAT drops them), and no
+8.3 short name (<code translate="no">NAME~1.GIF</code>, <code translate="no">CONSOL~2</code>: it names a file whose long name
+is something else, so its prepared copy and whether the display has it
+open could not be told). Use the long name. The <code translate="no">400</code> says so. Reads by
+path are held to the same rules, except that an 8.3 name is read as FAT
+reads it.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X PUT --data-binary @Super_Metroid.gif $DMD/api/files/gifs/Consoles/SNES_Super_Metroid_01.gif
+</code></pre>
+<h3 id="delete-apifilespath">DELETE /api/files/&lt;path&gt;<a class="headerlink" href="#delete-apifilespath" title="Permanent link">#</a></h3>
+<p>Delete a file (the display moves off it first): a GIF with its prepared
+copy, a playlist with its index; an overrides file rebuilds its playlist.
+The Formula that <code translate="no">look_formula</code> names (<code translate="no">/formulas/&lt;stem&gt;.psi</code>) takes the
+look with it: <code translate="no">look_formula</code> becomes <code translate="no">""</code>; and the one <code translate="no">boot_formula</code>
+names, the start-up show's: <code translate="no">boot_formula</code> becomes <code translate="no">""</code> (the wordmark from
+the next boot). An empty directory too (<code translate="no">409</code>
+if it is not empty). Reply: <code translate="no">{"ok":true}</code>.</p>
+<p><code translate="no">?recursive=1</code> removes a whole directory, only under <code translate="no">/cache/</code> (and the
+retired <code translate="no">/odm/</code>), else <code translate="no">400</code>; 4 s of work a request:
+<code translate="no">{"ok":true,"path","removed":N,"done":bool}</code>, ask again until <code translate="no">done</code>.</p>
+<p>Errors: <code translate="no">400</code> the path is not allowed (see PUT); <code translate="no">404</code> not there; <code translate="no">409</code>
+the playlist in play, or a directory not empty; <code translate="no">503</code> the display did not
+let go of the file (retry).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X DELETE $DMD/api/files/gifs/Consoles/SNES_Super_Metroid_01.gif
+curl -s -X DELETE &quot;$DMD/api/files/cache?recursive=1&quot;
+</code></pre>
+<h3 id="post-apifilesmove">POST /api/files/move<a class="headerlink" href="#post-apifilesmove" title="Permanent link">#</a></h3>
+<p>Rename a GIF: <code translate="no">{"from":"/gifs/A/x.gif","to":"/gifs/B/y.gif"}</code>. Its prepared
+copy follows; playlists and overrides are <em>not</em> rewritten (the web app
+does that).</p>
+<p>Reply: <code translate="no">{"ok":true,"from","to","copy":"moved"|"removed"|"none","smooth":bool,"failed":bool}</code>.</p>
+<p>Errors: <code translate="no">400</code> not two different <code translate="no">/gifs/….gif</code> paths (spelled as PUT's
+write paths); <code translate="no">404</code> no <code translate="no">from</code>; <code translate="no">409</code> <code translate="no">to</code> exists (a change of case is
+fine); <code translate="no">503</code> the display did not let go of either file (retry).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/files/move --json '{&quot;from&quot;:&quot;/gifs/Other/a.gif&quot;,&quot;to&quot;:&quot;/gifs/Arcade/ARCADE_A_01.gif&quot;}'
+</code></pre>
+<h2 id="playlists">Playlists<a class="headerlink" href="#playlists" title="Permanent link">#</a></h2>
+<p>A playlist is a text file, a card path a line: read at <code translate="no">/sets/&lt;name&gt;.txt</code>,
+listed by <code translate="no">GET /api/files?dir=/sets</code>, picked by <code translate="no">PUT /api/config {"set":…}</code>,
+deleted by <code translate="no">DELETE /api/files/sets/&lt;name&gt;.txt</code>.</p>
+<h3 id="put-apisetsname">PUT /api/sets/&lt;name&gt;<a class="headerlink" href="#put-apisetsname" title="Permanent link">#</a></h3>
+<p>Write <code translate="no">/sets/&lt;name&gt;.txt</code> (<code translate="no">.txt</code> added if missing), the body the file;
+reindexed at once if in play.</p>
+<p>Reply: <code translate="no">{"ok":true,"path":"/sdcard/sets/&lt;name&gt;.txt", entries, index,
+index_ms, overrides}</code>. <code translate="no">400</code> a name with <code translate="no">/</code> or <code translate="no">..</code>.</p>
+<pre translate="no"><code translate="no" class="language-sh">printf '/gifs/Consoles/SNES_Super_Metroid_01.gif\n' &gt; consoles.txt
+curl -s -X PUT --data-binary @consoles.txt $DMD/api/sets/consoles
+</code></pre>
+<h3 id="put-apimanifest">PUT /api/manifest<a class="headerlink" href="#put-apimanifest" title="Permanent link">#</a></h3>
+<p>The same for the card's default playlist, <code translate="no">/filelist.txt</code>.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X PUT --data-binary @filelist.txt $DMD/api/manifest
+</code></pre>
+<h3 id="post-apireindex">POST /api/reindex<a class="headerlink" href="#post-apireindex" title="Permanent link">#</a></h3>
+<p>Rebuild the playlist in play's index (after the card changed some other
+way). Reply: <code translate="no">{"ok":true, entries, "index":"built", index_ms, …}</code>.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X POST $DMD/api/reindex
+</code></pre>
+<h2 id="overrides-and-schedule">Overrides and schedule<a class="headerlink" href="#overrides-and-schedule" title="Permanent link">#</a></h2>
+<h3 id="get-apioverrides">GET /api/overrides<a class="headerlink" href="#get-apioverrides" title="Permanent link">#</a></h3>
+<p><code translate="no">?set=&lt;playlist name&gt;</code>. A playlist's per-GIF overrides, streamed:</p>
+<p><code translate="no">{"set","playlist":"/filelist.txt","overrides":[{"path", "w"?, "dwell"?, "dwell_x"?, "loops"?}]}</code></p>
+<p><code translate="no">w</code> weight (Favourite 3, Play less 0.5); <code translate="no">dwell</code> seconds,
+or <code translate="no">dwell_x</code> times the usual (whole loops: its usual turn's loops times
+<code translate="no">dwell_x</code>, rounded up, at most <code translate="no">dwell_max</code> times <code translate="no">dwell_x</code>; a GIF the same);
+<code translate="no">loops</code> (none for a <code translate="no">loop forever</code> Formula, which has no loop to count). To change them, write the <code translate="no">.meta</code>
+beside the playlist (<code translate="no">/sets/&lt;name&gt;.meta</code>, <code translate="no">/filelist.meta</code>), a line per GIF:
+its path, then tab-separated <code translate="no">w=&lt;n&gt;</code>, <code translate="no">dwell=&lt;s&gt;</code> or <code translate="no">dwell=&lt;k&gt;x</code>,
+<code translate="no">loops=&lt;n&gt;</code> (anything else on the line is skipped, as earlier firmware's
+<code translate="no">never</code> now is: that GIF plays again).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s &quot;$DMD/api/overrides?set=&quot;
+printf '/gifs/Consoles/SNES_Super_Metroid_01.gif\tw=3\n' &gt; filelist.meta
+curl -s -X PUT --data-binary @filelist.meta $DMD/api/files/filelist.meta
+</code></pre>
+<h3 id="get-apischedule">GET /api/schedule<a class="headerlink" href="#get-apischedule" title="Permanent link">#</a></h3>
+<p>The schedule as saved, or <code translate="no">{"rules":[],"night":null}</code>.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/schedule
+</code></pre>
+<h3 id="put-apischedule">PUT /api/schedule<a class="headerlink" href="#put-apischedule" title="Permanent link">#</a></h3>
+<p>Replace the schedule (≤ 2 KB, at most 16 rules):</p>
+<pre translate="no"><code translate="no" class="language-json">{&quot;rules&quot;:[{&quot;days&quot;:[],&quot;from&quot;:&quot;00:00&quot;,&quot;to&quot;:&quot;00:00&quot;,&quot;set&quot;:&quot;filelist.hall&quot;,&quot;dates&quot;:[&quot;10-01&quot;,&quot;10-31&quot;]},
+          {&quot;days&quot;:[1,2,3,4,5],&quot;from&quot;:&quot;18:00&quot;,&quot;to&quot;:&quot;23:00&quot;,&quot;set&quot;:&quot;consoles&quot;,&quot;brightness&quot;:96}],
+ &quot;night&quot;:{&quot;from&quot;:&quot;23:30&quot;,&quot;to&quot;:&quot;07:00&quot;,&quot;mode&quot;:&quot;off&quot;,&quot;brightness&quot;:8}}
+</code></pre>
+<p><code translate="no">days</code> 1 (Monday) to 7 (empty or absent: every day); <code translate="no">dates</code> the first
+and last day of the year it runs, <code translate="no">"MM-DD"</code>, inclusive, wrapping over New
+Year when the last is earlier (<code translate="no">["12-27","01-06"]</code>; absent: every day of
+the year); <code translate="no">set</code> and <code translate="no">brightness</code> optional. The first matching rule wins;
+<code translate="no">to</code> ≤ <code translate="no">from</code> runs past midnight (and belongs to the day and date it
+starts), <code translate="no">to</code> = <code translate="no">from</code> is the whole day. <code translate="no">night</code> (every day, beats every rule) has <code translate="no">mode</code> <code translate="no">"off"</code> (panel
+dark) or <code translate="no">"dim"</code> (at <code translate="no">brightness</code>, default 8). With <code translate="no">"sun":true</code> it runs
+from sunset to sunrise at the saved location (<code translate="no">lat</code>/<code translate="no">lon</code> in
+<code translate="no">/api/config</code>) instead of <code translate="no">from</code>–<code translate="no">to</code> (which may stay, unused), starting
+<code translate="no">offset</code> minutes after sunset and ending as long before sunrise (−180 to
+180, default 0; negative: before sunset, after sunrise); without a
+location it stays off. Status <code translate="no">mode_until</code> is then when it ends (<code translate="no">null</code>
+in a polar night). Rules change what plays, not the saved
+settings. Nothing applies before the clock is set from the network.</p>
+<p>Reply: <code translate="no">{"ok":true,"rules":N,"night":bool}</code>. Errors: <code translate="no">400</code> a bad time, day,
+date, mode, offset or playlist name (the message names the rule); <code translate="no">404</code> <code translate="no">set not found:
+&lt;names&gt;</code>; <code translate="no">413</code> over 2 KB.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X PUT $DMD/api/schedule --json '{&quot;rules&quot;:[],&quot;night&quot;:{&quot;from&quot;:&quot;00:00&quot;,&quot;to&quot;:&quot;07:00&quot;,&quot;mode&quot;:&quot;off&quot;}}'
+</code></pre>
+<h3 id="post-apiwake">POST /api/wake<a class="headerlink" href="#post-apiwake" title="Permanent link">#</a></h3>
+<p>Suspend the schedule for a while (normal mode, the saved playlist):
+<code translate="no">{"minutes":N}</code>, 0..=1440; 0 resumes it now. Reply:
+<code translate="no">{"ok":true,"minutes":N,"wake_until":"HH:MM"|null}</code>. <code translate="no">400</code> over 1440.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/wake --json '{&quot;minutes&quot;:60}'
+</code></pre>
+<h2 id="prepared-copies">Prepared copies<a class="headerlink" href="#prepared-copies" title="Permanent link">#</a></h2>
+<p>A prepared copy is a smaller GIF the display plays in place of the original.
+The display makes them itself while the panel is dark or paused
+(<code translate="no">auto_prepare</code>; <code translate="no">always</code> adds a slow drip while a prepared GIF plays); the web app makes them
+faster and uploads them to <code translate="no">/cache/&lt;Category&gt;/&lt;xx&gt;/&lt;name&gt;.gif</code>
+(<code translate="no">docs/cache-format.md</code>).</p>
+<h3 id="get-apicache">GET /api/cache<a class="headerlink" href="#get-apicache" title="Permanent link">#</a></h3>
+<p>How many of the playlist's files are prepared:</p>
+<p><code translate="no">{"total","prepared","state","count_ms","auto"}</code>: the playlist's length;
+how many have a copy or play as they are (null until counted); <code translate="no">"counting"</code> or <code translate="no">"ready"</code> (poll
+until ready); the last count's ms. <code translate="no">auto</code>, the display's own preparing:
+<code translate="no">{"mode","state","reason","policy","session","failed","avg_full_s","avg_drip_s","eta_s","current"}</code>:
+<code translate="no">mode</code> = <code translate="no">auto_prepare</code>; <code translate="no">state</code> <code translate="no">idle</code>, <code translate="no">running</code>, <code translate="no">paused</code>, <code translate="no">done</code>;
+<code translate="no">reason</code> it is not running (<code translate="no">off</code>, <code translate="no">playing</code>, <code translate="no">gif on screen</code> (an
+original plays), <code translate="no">late frame</code> (held off a while after a visibly late
+frame), <code translate="no">low memory</code>, <code translate="no">busy</code>, <code translate="no">transition</code>,
+<code translate="no">reindex</code>, <code translate="no">no playlist</code>, <code translate="no">card error</code>);
+<code translate="no">policy</code> <code translate="no">full</code> or <code translate="no">drip</code> (pace); <code translate="no">session</code> copies since boot; <code translate="no">failed</code>
+GIFs it cannot prepare; <code translate="no">avg_*_s</code> s per file per pace; <code translate="no">eta_s</code> s left at
+the full pace; <code translate="no">current</code> the GIF in hand.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/cache
+</code></pre>
+<h3 id="get-apicachelist">GET /api/cache/list<a class="headerlink" href="#get-apicachelist" title="Permanent link">#</a></h3>
+<p>Every prepared copy, streamed: <code translate="no">{"paths":["/cache/…"],"count":N}</code>.
+Subtract it from a playlist for what is left to prepare.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/cache/list | jq .count
+</code></pre>
+<h3 id="get-apicachefailed">GET /api/cache/failed<a class="headerlink" href="#get-apicachefailed" title="Permanent link">#</a></h3>
+<p>The GIFs with no copy, streamed:
+<code translate="no">[{"path":"/gifs/…","reason":"image truncated"}]</code>, <code translate="no">[]</code> if none. Reason
+<code translate="no">more than 256 colours…</code>: it plays as it is (done).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/cache/failed
+</code></pre>
+<h3 id="post-apicachefailed">POST /api/cache/failed<a class="headerlink" href="#post-apicachefailed" title="Permanent link">#</a></h3>
+<p>Record a GIF the browser could not prepare either (or one that plays as it
+is), so the display skips it too: <code translate="no">{"path":"/gifs/….gif","reason":string}</code> (kept to one line, ≤ 200
+characters). Reply: <code translate="no">{"ok":true,"path","added":bool}</code> (false: it was
+there). <code translate="no">400</code> not a <code translate="no">/gifs/….gif</code> path.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/cache/failed --json '{&quot;path&quot;:&quot;/gifs/Other/broken.gif&quot;,&quot;reason&quot;:&quot;image truncated&quot;}'
+</code></pre>
+<h3 id="delete-apicachefailed">DELETE /api/cache/failed<a class="headerlink" href="#delete-apicachefailed" title="Permanent link">#</a></h3>
+<p>Forget the whole list, so replaced GIFs are tried again. Reply:
+<code translate="no">{"ok":true,"cleared":bool}</code> (false: none).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X DELETE $DMD/api/cache/failed
+</code></pre>
+<h3 id="post-apicacheforget">POST /api/cache/forget<a class="headerlink" href="#post-apicacheforget" title="Permanent link">#</a></h3>
+<p>Delete one GIF's prepared copy (after replacing the GIF):
+<code translate="no">{"path":"/gifs/….gif"}</code> (on the panel, the display moves on first).
+Reply: <code translate="no">{"ok":true,"path","removed":bool}</code>. <code translate="no">400</code> not a <code translate="no">/gifs/….gif</code> path.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/cache/forget --json '{&quot;path&quot;:&quot;/gifs/Consoles/SNES_Super_Metroid_01.gif&quot;}'
+</code></pre>
+<h2 id="follow-replayos">Follow RePlayOS<a class="headerlink" href="#follow-replayos" title="Permanent link">#</a></h2>
+<p>With <code translate="no">follow</code> on, the panel follows a RePlayOS box: the game's art while a
+game runs, the attract playlist in the menus (<code translate="no">attract</code> is always <code translate="no">""</code> now). Set with
+<code translate="no">PUT /api/config</code> (<code translate="no">follow</code>, <code translate="no">follow_host</code>, <code translate="no">follow_code</code>, <code translate="no">attract_set</code>,
+<code translate="no">attract</code>); its state is <code translate="no">/api/status</code> <code translate="no">context</code>.</p>
+<h3 id="post-apifollowtest">POST /api/follow/test<a class="headerlink" href="#post-apifollowtest" title="Permanent link">#</a></h3>
+<p>Ask the box for its version and status, saving nothing:
+<code translate="no">{"host"?: string, "code"?: string}</code> (absent: the saved ones; an empty body
+is fine). Up to ~20 s. The saved code goes only to the saved host: a
+<code translate="no">host</code> that is another one needs its own <code translate="no">code</code> (<code translate="no">400</code> without, when a
+code is saved). Likewise <code translate="no">PUT /api/config</code> with a new <code translate="no">follow_host</code> and no
+<code translate="no">follow_code</code> forgets the saved code.</p>
+<p>Reply: <code translate="no">{"ok","reachable","version","status","view","system","game","error"}</code>;
+<code translate="no">status</code> is the box's HTTP status (401: wrong code). An early failure has
+only <code translate="no">ok</code>, <code translate="no">reachable</code>, <code translate="no">error</code> (and <code translate="no">version</code>).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/follow/test --json '{&quot;host&quot;:&quot;192.0.2.20&quot;,&quot;code&quot;:&quot;1234&quot;}'
+</code></pre>
+<h2 id="remote-control">Remote control<a class="headerlink" href="#remote-control" title="Permanent link">#</a></h2>
+<p>In a build with it (<code translate="no">/api/status</code> <code translate="no">features</code> has <code translate="no">"connect"</code>), the panel
+can be controlled from away from home through the OpenDMD Connect server
+(<code translate="no">docs/connect-protocol.md</code>): one outbound connection from the panel,
+nothing opened on the home network. It is off until switched on here, and
+the LAN API stays the only full tier: a remote controller can only play,
+skip, go back, pause, set the brightness and the playlist, list the
+playlists and the controllers, add or remove a controller, rename the
+panel and send a GIF (with its prepared copy: it lands in <code translate="no">/gifs/Sent/</code>,
+in no playlist, and stays on the panel until something else plays, as
+<code translate="no">POST /api/play</code>; at most 512 KB each and 8 MB a day; a LAN
+upload under way makes a send wait or refuses it), each command signed by
+a key the panel itself paired.</p>
+<h3 id="get-apiconnect">GET /api/connect<a class="headerlink" href="#get-apiconnect" title="Permanent link">#</a></h3>
+<p><code translate="no">{"enabled","registered","name","controllers","pairing",…}</code> with the
+summary fields of <code translate="no">/api/status</code> <code translate="no">connect</code>. <code translate="no">registered</code>: the panel has its
+Connect identity. <code translate="no">name</code>: the name a controller gave it (<code translate="no">""</code>: its
+hostname is shown). <code translate="no">controllers</code>: <code translate="no">[{k, label, f, added, added_by,
+last_s}]</code>, <code translate="no">k</code> the key's id (16 hex digits), <code translate="no">f</code> 1 for a key paired on the
+panel (it may add others), <code translate="no">added</code> Unix seconds (0: no clock then),
+<code translate="no">added_by</code> the key that added it (<code translate="no">null</code>: paired on the panel).
+<code translate="no">pairing</code>: an open pairing window, <code translate="no">{"expires_s", "qr"}</code> (seconds left,
+whether the panel shows its QR code), else <code translate="no">null</code>; its secret is never
+shown here (only <code translate="no">POST /api/connect/pair</code>'s caller gets the link). <code translate="no">state</code> is
+<code translate="no">off</code>, <code translate="no">waiting after boot</code>, <code translate="no">waiting for network</code>, <code translate="no">waiting for clock</code>,
+<code translate="no">waiting for quiet</code> (a LAN upload or heavy request in the last 10 s),
+<code translate="no">waiting for memory</code> (<code translate="no">waiting</code> says which condition is unmet, e.g.
+<code translate="no">internal heap 77 KB &lt; 100 KB</code>; <code translate="no">null</code> in any other state),
+<code translate="no">looking up the server</code> (the server's DNS lookup, on its own task, at
+most 25 s; a failed one is <code translate="no">backoff</code>, at most 30 s), <code translate="no">registering</code>, <code translate="no">connecting</code>, <code translate="no">handshake</code>,
+<code translate="no">upgrading</code>, <code translate="no">open</code>, <code translate="no">backoff</code>, <code translate="no">refused: set Remote control up again</code>
+(<code translate="no">refused</code> true: the server does not know this panel; <code translate="no">POST
+/api/connect/forget</code> makes a new identity), <code translate="no">update needed</code> (<code translate="no">too_old</code>),
+<code translate="no">held for an update</code>, <code translate="no">off after two crashes in a row</code>. A crash here is a
+boot out of a panic, a stack overflow, a heap check, a watchdog, a
+software restart the firmware did not record, or an unknown reset; a
+restart it planned (an update, a restart from the web app), a power-on,
+the reset button, a USB or JTAG reset (ESP32-S3) and a brownout (the
+supply dipping) are not. A brownout neither counts nor ends a run (a
+crash, a brownout and a crash are two in a row), and the planned
+restarts and resets above end one. One crash, or three brownouts in a
+row each within 20 minutes of start-up, hold Remote control back 15
+minutes after boot instead of 3; brownouts never switch it off. A server that
+no longer knows the panel's id makes it <code translate="no">refused</code> too when it has
+controllers (nothing is erased: <code translate="no">POST /api/connect/forget</code> starts again);
+with none yet, the panel registers a new id by itself (at most three
+times a day). The panel's secret is never shown.</p>
+<p><code translate="no">waiting</code> is for people: show it as it is, never parse it (its numbers
+and wording may change). It starts with one of <code translate="no">internal heap</code>
+(internal RAM free), <code translate="no">internal largest block</code> (the largest piece of
+it) or <code translate="no">PSRAM largest block</code> (an ESP32-S3 whose TLS lives in PSRAM),
+then what there is and what a handshake needs, e.g. <code translate="no">internal largest
+block 6 KB &lt; 8 KB</code>.</p>
+<p>Builds that take Formulas added by remote (<code translate="no">connect-formula-add</code>, test
+images only) add <code translate="no">fadd</code> <code translate="no">{verify_us, verify_stack_left, verify_largest,
+land_stack_left, land_largest, verifies, gave_up}</code>: the last gallery
+verify's time and its task's stack left unused, the last landing task's
+stack left, the internal heap's largest free block as each began (B), the
+verifies run and those given up (the heap gate, or no answer within a
+second). A measuring build (<code translate="no">connect-measure</code>) adds to <code translate="no">commands</code>
+<code translate="no">last</code> <code translate="no">{waited_ms, check_us, run_us, ack_us}</code> (the worker's sleep before
+the turn that read the command, its check, its run, its ack's send) and
+<code translate="no">run_max_us</code>, <code translate="no">ack_max_us</code>.</p>
+<h3 id="put-apiconnect">PUT /api/connect<a class="headerlink" href="#put-apiconnect" title="Permanent link">#</a></h3>
+<p><code translate="no">{"enabled": bool}</code> and/or <code translate="no">{"name": "…"}</code>; anything else is a <code translate="no">400</code>
+(both are checked before either is saved).
+<code translate="no">enabled</code>: saved; on starts at once (no hold after boot, no backoff, also
+after a refusal or two crashes); off also closes any pairing window.
+<code translate="no">name</code>: the panel's name as controllers see it, up to 32 characters
+(invisible and control characters dropped, trimmed); <code translate="no">""</code> puts the
+hostname back. Reply: as <code translate="no">GET</code>.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X PUT $DMD/api/connect --json '{&quot;enabled&quot;:true}'
+curl -s -X PUT $DMD/api/connect --json '{&quot;name&quot;:&quot;Den panel&quot;}'
+</code></pre>
+<h3 id="post-apiconnectpair">POST /api/connect/pair<a class="headerlink" href="#post-apiconnectpair" title="Permanent link">#</a></h3>
+<p>Open a pairing window: a fresh secret, good for one browser, 5 minutes and
+three tries (any window already open goes). Reply: <code translate="no">{"link",
+"expires_s", "qr", "dark", "online"}</code>, <code translate="no">link</code> being
+<code translate="no">https://opendmd.dev/c#&lt;secret&gt;</code>: open it in the browser to link (it
+pairs through the Connect server). <code translate="no">online</code>: the panel is connected to
+the server now; if not, the window is announced once it is, and the
+link only works from then. <code translate="no">?qr=1</code>: the panel also shows the same link
+as a QR code, at a fixed mid brightness, until the window is used,
+cancelled or over, then "Remote control added" for 10 s after a
+pairing. In night mode (<code translate="no">dark</code>: the panel is off for the night) no code
+is shown (<code translate="no">qr</code> false): use the link. <code translate="no">409</code> while Remote control is off,
+before the panel has its identity (a minute after switching it on), or
+while the server refuses it (<code translate="no">refused</code>, <code translate="no">too_old</code>). Sent with
+<code translate="no">Cache-Control: no-store</code>. The iPhone app pairs the same way, without
+the QR code.</p>
+<p><strong>Set an API key first.</strong> A device paired here may control the panel
+and add others; on a network with no API key, anyone on the network
+could open a window and pair a device of their own. The API key applies
+to this route as to every other.</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X POST &quot;$DMD/api/connect/pair?qr=1&quot;
+</code></pre>
+<h3 id="delete-apiconnectpair">DELETE /api/connect/pair<a class="headerlink" href="#delete-apiconnectpair" title="Permanent link">#</a></h3>
+<p>Close the pairing window, if one is open (its QR code goes). Reply: as
+<code translate="no">GET</code>.</p>
+<h3 id="delete-apiconnectcontrollersk">DELETE /api/connect/controllers/&lt;k&gt;<a class="headerlink" href="#delete-apiconnectcontrollersk" title="Permanent link">#</a></h3>
+<p>Remove one controller; the server is told and closes its connections.
+<code translate="no">404</code> for a key not on the list. Reply: as <code translate="no">GET</code>.</p>
+<h3 id="post-apiconnectforget">POST /api/connect/forget<a class="headerlink" href="#post-apiconnectforget" title="Permanent link">#</a></h3>
+<p>Forget the panel's Connect identity and every controller: the server
+deletes its record (if the panel is online then; otherwise the old record
+stays on the server, unused and harmless) and the panel registers a new
+identity. Links and
+pairings made before stop working. Reply: as <code translate="no">GET</code>.</p>
+<h2 id="network">Network<a class="headerlink" href="#network" title="Permanent link">#</a></h2>
+<p>The display joins the WiFi network in its settings. With none, or after
+failing to join twice, it raises an open network, <code translate="no">OpenDMD-Setup</code>, as a
+captive portal (unknown paths redirect to <code translate="no">/</code>), and restarts every 10
+minutes to try again. While it is the setup network, only setting up WiFi
+answers: <code translate="no">/</code>, <code translate="no">/setup</code>, the probes, <code translate="no">GET /api/status</code>, <code translate="no">GET /api/config</code>,
+<code translate="no">PUT /api/config</code>
+(<code translate="no">wifi_ssid</code>, <code translate="no">wifi_pass</code>, <code translate="no">wifi_eap_user</code>, <code translate="no">wifi_eap_identity</code>,
+<code translate="no">wifi_eap_ttls</code>, <code translate="no">hostname</code>, <code translate="no">api_key</code> only; anything else in the body is
+ignored), <code translate="no">GET /api/wifi/scan</code> and <code translate="no">POST /api/reboot</code>. Every other route and
+card file is a <code translate="no">403</code>; any other page redirects to the setup page.</p>
+<table>
+<thead>
+<tr>
+<th>method</th>
+<th>path</th>
+<th>what</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GET</td>
+<td><code translate="no">/</code></td>
+<td>the web app (in setup mode, the setup page; the web app is at <code translate="no">/index.html</code> there)</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code translate="no">/setup</code></td>
+<td>the built-in setup page: join a network</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code translate="no">/hotspot-detect.html</code>, <code translate="no">/generate_204</code>, …</td>
+<td>captive-portal probes: a redirect to <code translate="no">/</code> in setup mode, else 404</td>
+</tr>
+</tbody>
+</table>
+<p>Over USB, the browser installer sets it with Improv Serial instead (the
+display joins at once, no reboot). Over HTTP, set the network with <code translate="no">PUT /api/config</code>, then reboot:</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X PUT $DMD/api/config --json '{&quot;wifi_ssid&quot;:&quot;MyNet&quot;,&quot;wifi_pass&quot;:&quot;secret&quot;}'
+curl -s -X POST $DMD/api/reboot
+</code></pre>
+<p>A work or school network (WPA2-Enterprise, 802.1X: eduroam, a company's
+WiFi) needs a username as well, <code translate="no">wifi_eap_user</code>, with its password as
+<code translate="no">wifi_pass</code>; <code translate="no">""</code> as the username goes back to a network with a password
+alone. The display answers PEAP or TTLS, whichever the network asks for
+(PEAP with MSCHAPv2 inside, TTLS with <code translate="no">wifi_eap_ttls</code>, MSCHAPv2 unless
+the network says otherwise). <strong>The RADIUS server's certificate is not
+checked: the display accepts any server</strong> (no CA certificate is kept, so
+the TLS runs without verification). A fake access point with the same name
+could take the login (and the MSCHAPv2 exchange can be attacked offline),
+so use a password for this device alone where the network offers one.
+Also not done: EAP-TLS (a client certificate) and WiFi
+details over USB (Improv sends a name and a password only: a save over
+USB clears the username).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X PUT $DMD/api/config --json '{&quot;wifi_ssid&quot;:&quot;eduroam&quot;,&quot;wifi_eap_user&quot;:&quot;ab12@example.edu&quot;,&quot;wifi_eap_identity&quot;:&quot;anonymous@example.edu&quot;,&quot;wifi_pass&quot;:&quot;secret&quot;}'
+curl -s -X POST $DMD/api/reboot
+</code></pre>
+<p><strong>Reconnecting.</strong> When the WiFi drops, the display first goes straight back
+to the access point, channel and security of its last good connection,
+with no scan (5 s at most); if that fails, and in every later round, it
+scans for the network's name only, then tries the connect stages it joins
+with at boot. Scanning for the name asks for it by name, which can also
+find a network that hides its name (not yet tried on one; the setup page's
+list cannot show it), at boot too. Rounds that fail
+are spaced out (none between the first two, then 1, 2, 4, 8 and at most
+15 s), and no step is taken while the heap is too low for it (the scan
+wants 11 KB free and a 2.5 KB block, a connect straight back 10 KB and
+2 KB; with room for that connect only, it is tried again): it looks again
+every 5 s, so playback keeps the memory it plays from. If the heap leaves
+no room for the scan for 10 minutes during one outage, the display restarts
+to rejoin (<code translate="no">restarts[].reason</code> <code translate="no">wifi_heap</code>). The 10 minutes need not be in
+a row: time with room for the scan takes off half its length, so a heap at
+the scan's limit still gets there and one short only now and then does not.
+After 6 failed rounds in a row, and every 6 more, the WiFi driver is stopped
+and started again before the scan (when the heap has 16 KB free and a 4 KB
+block), in case it no longer hears the network: about every 2 minutes when
+the scans find nothing, about every 18 when the network is found and
+refuses. If the WiFi is still down an hour after the outage began, the
+display restarts to rejoin (<code translate="no">wifi_stuck</code>). The boot after a restart to
+rejoin (either kind) makes no <code translate="no">wifi_stuck</code> restart for the outage it is
+still in; a <code translate="no">wifi_heap</code> restart can still follow if the heap stays short.
+If that boot does not find the network, it keeps reconnecting instead of
+raising the setup network; if it finds it and is refused (a changed
+password), it raises the setup network as any boot does. Status <code translate="no">net</code>
+counts the drops, reconnects and attempts (<code translate="no">wifi_drops</code>, <code translate="no">wifi_reconnects</code>,
+<code translate="no">wifi_reconnect_tries</code>, <code translate="no">wifi_last_drop_s</code>, <code translate="no">wifi_activity</code>,
+<code translate="no">wifi_last_reason</code>, <code translate="no">wifi_driver_resets</code>). Every failed round logs the
+driver's last disconnect reason and the heap after it.</p>
+<p>On a network it joined (never the setup network), the display answers
+mDNS as <code translate="no">&lt;hostname&gt;.local</code> (status <code translate="no">mdns</code>: <code translate="no">&lt;hostname&gt;-2</code> if another
+device had the name) and advertises two services, both on port 80 and
+both with the instance name <code translate="no">OpenDMD (&lt;hostname&gt;)</code>:</p>
+<table>
+<thead>
+<tr>
+<th>service</th>
+<th>TXT</th>
+<th>for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code translate="no">_http._tcp</code></td>
+<td>none</td>
+<td>browsers and anything that lists web servers</td>
+</tr>
+<tr>
+<td><code translate="no">_opendmd._tcp</code></td>
+<td><code translate="no">v=1</code> (this record's version), <code translate="no">fw=&lt;version&gt;</code> (status <code translate="no">version</code>), <code translate="no">id=&lt;id&gt;</code> (status <code translate="no">id</code>)</td>
+<td>apps that look for OpenDMD displays</td>
+</tr>
+</tbody>
+</table>
+<p>The TXT values do not change while the display runs (a rename changes the
+host and instance names, not the record). An app browses
+<code translate="no">_opendmd._tcp</code>, keeps a panel by its <code translate="no">id</code> (a rename or a <code translate="no">-2</code> gives it a
+new name, never a new ID), and confirms with <code translate="no">GET /api/status</code>. Older
+firmware advertises <code translate="no">_http._tcp</code> alone and has no <code translate="no">id</code>: an instance named
+<code translate="no">OpenDMD (…)</code> whose <code translate="no">/api/status</code> has <code translate="no">now_playing</code> is a display too.</p>
+<p><code translate="no">id</code> is the first 60 bits of SHA-256 over <code translate="no">opendmd panel id v1\0</code> and the
+six bytes of the chip's base MAC (from its eFuses), in base32. Without a
+MAC (the eFuses did not read, or read as zeros) there is no ID: status
+<code translate="no">id</code> is <code translate="no">null</code> and the record has <code translate="no">v</code> and <code translate="no">fw</code> only.</p>
+<p><strong>The ID is never a credential.</strong> Connect and apps pair with a secret and
+use <code translate="no">id</code> only as a key to look a panel up by. It is a permanent hardware
+identifier: it survives renames, updates, erases and resale, and it
+leaves the LAN wherever apps, Connect and bug reports carry it. It does
+not show the MAC, but one maker's MACs are few enough to try them all
+against it, so it can be brute-forced back to the MAC (which is on every
+packet the display sends on the LAN anyway).</p>
+<h2 id="security">Security<a class="headerlink" href="#security" title="Permanent link">#</a></h2>
+<p>This keeps out casual use (a guest, a script, another web page in your
+browser), not someone on the same WiFi: it is plain HTTP. <strong>The key is the
+only lock, and it travels in clear text on your network.</strong></p>
+<ul>
+<li><strong>Host.</strong> Every request, <code translate="no">GET</code> included, must name the panel in its
+  <code translate="no">Host</code> header: <code translate="no">opendmd.local</code>, <code translate="no">&lt;hostname&gt;.local</code> (or the name mDNS
+  answers to after a clash; after a rename, the old name too until the
+  restart), the bare names, the panel's current IP address, or
+  <code translate="no">localhost</code>/<code translate="no">127.0.0.1</code> (any port). Anything else is a <code translate="no">421</code>
+  ("this panel answers only to its own names"; in setup mode a GET is sent to the setup page instead): a web page whose DNS name was pointed
+  at the panel (DNS rebinding) cannot use it. A request with no <code translate="no">Host</code>
+  (HTTP/1.0) is fine. Reach the panel by one of those names; a name your
+  router hands out (<code translate="no">opendmd.lan</code>) is refused.</li>
+<li>A <code translate="no">POST</code>/<code translate="no">PUT</code>/<code translate="no">DELETE</code> whose <code translate="no">Origin</code> is another host than its <code translate="no">Host</code>
+  is a <code translate="no">403</code> (no <code translate="no">Origin</code>, as from curl, is fine).</li>
+<li><strong>API key</strong> (Settings → WiFi → Security; Settings shows a line
+  while there is none, and <code translate="no">/setup</code> offers one): with <code translate="no">api_key</code> set (<code translate="no">PUT
+  /api/config</code>, 8..64 of <code translate="no">A-Z a-z 0-9 . _ ~ -</code>, <code translate="no">""</code> = off; <code translate="no">GET</code> shows
+  <code translate="no">api_key_set</code>), the API and the card's files (<code translate="no">/gifs/</code>, <code translate="no">/cache/</code>,
+  <code translate="no">/sets/</code>, <code translate="no">/formulas/</code>, <code translate="no">/filelist*</code>) need <code translate="no">Authorization: Bearer &lt;key&gt;</code>
+  or <code translate="no">?key=&lt;key&gt;</code>, else <code translate="no">401</code>. Not the web app's files or <code translate="no">/setup</code>, nor in
+  setup mode (<code translate="no">OpenDMD-Setup</code>), where a lost key can be cleared (and only
+  the WiFi set up: see "Network"). <code translate="no">?key=</code> is for curl: a browser keeps it
+  in its history; the web app sends the header. The panel never logs it.</li>
+<li><strong>Headers.</strong> The web app's files and <code translate="no">/setup</code> carry a
+  <code translate="no">Content-Security-Policy</code> (<code translate="no">frame-ancestors 'none'</code>: never in a frame)
+  and <code translate="no">X-Content-Type-Options: nosniff</code>. A card
+  file goes out as the image it is (<code translate="no">image/gif</code>, <code translate="no">png</code>, <code translate="no">jpeg</code>, <code translate="no">webp</code>) or
+  as <code translate="no">application/octet-stream</code> with <code translate="no">Content-Disposition: attachment</code>,
+  never as HTML or SVG, always with nosniff and <code translate="no">Content-Security-Policy:
+  sandbox; default-src 'none'</code>: a file anyone wrote to the card never runs
+  as a page of the panel's.</li>
+<li><strong>Updates are signed.</strong> <code translate="no">PUT /api/firmware</code> and <code translate="no">PUT /api/www</code> take only
+  what the release key signed (<code translate="no">docs/ota.md</code>, <code translate="no">docs/www-pack.md</code>).</li>
+</ul>
+<pre translate="no"><code translate="no" class="language-sh">K='Authorization: Bearer &lt;key&gt;'
+curl -s -H &quot;$K&quot; $DMD/api/status
+curl -s -X PUT $DMD/api/config -H &quot;$K&quot; --json '{&quot;api_key&quot;:&quot;&quot;}'
+</code></pre>
+<h2 id="web-app-update">Web app update<a class="headerlink" href="#web-app-update" title="Permanent link">#</a></h2>
+<p>The web app is one file in the display's flash, a www pack
+(<code translate="no">docs/www-pack.md</code>): <code translate="no">opendmd-web/www.pack</code> from <code translate="no">make web</code>,
+<code translate="no">dist/opendmd-&lt;version&gt;-www.pack</code> in a release. Served at <code translate="no">/…</code> and <code translate="no">/www/…</code>.</p>
+<h3 id="get-apiwww">GET /api/www<a class="headerlink" href="#get-apiwww" title="Permanent link">#</a></h3>
+<p><code translate="no">{"version","bytes","entries","ok","error","staged"}</code>: the pack's version
+(<code translate="no">git describe</code> of its build), size, file count, whether it verified, why
+not (erased, damaged, an update cut short, being written), whether this
+boot's last update was staged on the card (<code translate="no">true</code>, or null: none, or
+refused at its header).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/www
+</code></pre>
+<h3 id="put-apiwww">PUT /api/www<a class="headerlink" href="#put-apiwww" title="Permanent link">#</a></h3>
+<p>Write a new pack (the whole file): a release's, signed with the release
+key (<code translate="no">docs/www-pack.md</code> "Signature"). Its header is checked before anything
+is erased: not a pack, an unknown format, or a length not the body's is a
+<code translate="no">400</code> at once, an unsigned pack a <code translate="no">422</code> at once, and the app in flash stays.
+With a card, the pack is staged there and read back (size, CRC, the
+signature; failed reads retried): a <code translate="no">408</code> (cut short), <code translate="no">422</code> (bad CRC or
+signature, or a key this display does not know), <code translate="no">500</code> (unreadable) or
+<code translate="no">503</code> (the signature could not be checked just now: retry) leaves the old
+app. Then it is
+written to flash (a few seconds for ~0.5 MB) and served at once, no reboot. If that
+write fails (<code translate="no">500</code>), pages are <code translate="no">503</code> and the next restart writes the pack
+from the card, or push again. Without a usable card it is a <code translate="no">503</code> (a
+pack is staged on the card, as a firmware update is), and the app in
+flash stays.</p>
+<p>Reply: <code translate="no">GET /api/www</code>'s object. <code translate="no">411</code> no
+length; <code translate="no">413</code> too big. Any signed pack is accepted, older or newer: check
+the version <code translate="no">GET /api/www</code> reports (<code translate="no">make www-push HOST=…</code> signs a local
+build with <code translate="no">FW_SIGN_KEY</code> and does).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X PUT --data-binary @dist/opendmd-1.0.0-www.pack $DMD/api/www
+curl -s $DMD/api/www
+</code></pre>
+<h2 id="firmware-update">Firmware update<a class="headerlink" href="#firmware-update" title="Permanent link">#</a></h2>
+<p>A signed bundle (<code translate="no">dist/opendmd-&lt;version&gt;-&lt;variant&gt;.odfw</code>, <code translate="no">make fw-release</code>) is
+staged on the card (one is needed), checked and installed (<code translate="no">docs/ota.md</code>);
+<code translate="no">make fw-ota HOST=…</code> does it.</p>
+<h3 id="get-apifirmware">GET /api/firmware<a class="headerlink" href="#get-apifirmware" title="Permanent link">#</a></h3>
+<p><code translate="no">{"version","build","variant","layout","features","flash_size","flash","updater","pending","last","log"}</code> (<code translate="no">features</code>, <code translate="no">layout</code> as in <code translate="no">/api/status</code>): the
+running version (a bundle's, and <code translate="no">/api/status</code>'s; <code translate="no">build</code> its image
+descriptor, <code translate="no">"&lt;version&gt; &lt;variant&gt;"</code>), the flash layout it is built for
+(<code translate="no">variant</code>: <code translate="no">4mb</code>) and the flash chip's real size in bytes
+(<code translate="no">flash_size</code>; a board with more flash reports its own size), the clock and
+read mode the flash runs at (<code translate="no">flash</code>: <code translate="no">{"mhz": 40|80, "mode": "dio"|…}</code>,
+read back from the chip), the updater in flash (<code translate="no">updater</code>:
+<code translate="no">{"version": "updater 2", "panel": true}</code>, its app descriptor's version, or
+<code translate="no">null</code> for <code translate="no">version</code> if it cannot be read; <code translate="no">panel</code>: it shows "Installing" on the panel
+while it installs, which only an updater from a USB install of 1.0.0 or
+later does, since an update over WiFi never replaces the updater), a staged
+update not yet installed (or null), the last
+non-blank line of the card's <code translate="no">/update/log.txt</code> (<code translate="no">last</code>, ≤ 200 characters)
+and its last ≤ 1 KB of whole lines (<code translate="no">log</code>, the firmware's and the updater's; both null without a card or log).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/firmware
+</code></pre>
+<h3 id="put-apifirmware">PUT /api/firmware<a class="headerlink" href="#put-apifirmware" title="Permanent link">#</a></h3>
+<p>The bundle as the body (<code translate="no">411</code> no length, <code translate="no">413</code> too big). Header, the flash
+layout (the bundle's must be the display's <code translate="no">variant</code> and partition table,
+<code translate="no">layout</code>: a bundle for a newer table says to reinstall over USB from
+opendmd.dev/install; one for an older table says to use a release made for
+the display's layout; any other <code translate="no">ODFW</code> magic, such as an 8mb bundle from
+1.0.0-beta.16 or earlier, is for another flash layout and refused in
+words), size, SHA-256,
+Ed25519 signature and the image's app descriptor are checked: a failure is
+a <code translate="no">422</code> with the reason, nothing staged; cut short <code translate="no">408</code>; no card <code translate="no">503</code>.
+Another key's bundle, or one for another layout, is refused once the
+140-byte header is in; the key the image's key trailer names must be the
+one that signed it. Any validly signed bundle is accepted, older ones too,
+unless the firmware was built with a rollback floor (<code translate="no">docs/ota.md</code>). Then
+<code translate="no">{"ok":true,"version":"…","rebooting":true}</code>. From the accepted header the
+panel shows a still message instead of what plays ("Updating", the
+version, "Don't unplug"; "Installing" once the bundle is staged), and
+<code translate="no">now_playing.path</code> and <code translate="no">.title</code> are empty meanwhile; a refused or
+cut-short upload takes it down and playback resumes (a paused file's
+frame, and its name, come back). The panel
+keeps "Installing" while the updater installs (~45 s from the restart to
+playback, dark only for a moment at each restart) when the updater lights
+it (<code translate="no">updater.panel</code> in <code translate="no">GET /api/firmware</code>); with an older updater the
+Installing screen says "Dark while it installs" and the panel is dark until
+playback. The new firmware's first boot says "Updated to v<version>" in the start-up
+show's status line for 3 s (the show runs 3.9 s, or 6.85 s full; with
+<code translate="no">boot_show</code> <code translate="no">off</code>, the short show for that boot).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s -X PUT --data-binary @dist/opendmd-1.0.0-4mb.odfw $DMD/api/firmware
+</code></pre>
+<h2 id="virtual-files">Virtual files<a class="headerlink" href="#virtual-files" title="Permanent link">#</a></h2>
+<p>Paths beginning with <code translate="no">@</code> are drawn, not read from the card: for
+<code translate="no">POST /api/play</code>, a playlist line. Options follow <code translate="no">?</code> as
+<code translate="no">key=value</code> pairs joined by <code translate="no">&amp;</code>; unknown keys and bad values are ignored
+(the default stays).</p>
+<p><strong><code translate="no">@formula</code></strong> — a formula (the app's Formulas), <strong>compiled</strong>: the display
+never compiles. <code translate="no">psb=&lt;the compiled Formula, base64url, no padding&gt;</code> (what
+the web app's pkg-psi <code translate="no">program(src)</code> makes, or <code translate="no">psi build</code>), <code translate="no">a=</code>, <code translate="no">b=</code>,
+<code translate="no">c=</code> (sliders), <code translate="no">fps=50|100|25</code> (default:
+the formula's rate line, <code translate="no">smooth</code> or <code translate="no">fps</code>, else 50; as a look over the
+GIF the line is not used). A heavy one is drawn less often; one asking for
+<code translate="no">fps=100</code> (or <code translate="no">smooth</code>) estimated over 32 ms a frame on the VM opens at
+<code translate="no">fps=50</code> instead (OpenDMD 1.1; a <code translate="no">400</code> before); one estimated over 40 ms,
+with no JIT and no still cache, is a <code translate="no">400</code> (<code translate="no">this formula is too heavy for the panel …</code>), however
+fast the JIT would draw it; status
+<code translate="no">now_playing.formula</code> has <code translate="no">frame_us</code>, <code translate="no">frame_ms</code>, <code translate="no">asked_ms</code> (the frame
+time it opened at: its rate's, or 20 for a <code translate="no">smooth</code> one too heavy for
+every refresh),
+<code translate="no">beam_us</code> (the raced frame time on the panel's refresh, µs; 0 while
+its frames are not raced, see <code translate="no">scan.beam</code>), <code translate="no">refreshes</code> (that in
+refreshes, its tier: 1 every refresh, 2 every 2nd, 4 …; 0 not raced),
+<code translate="no">compile_us</code> (the load's time, µs), <code translate="no">still</code> (the still cache's bytes) and <code translate="no">jit</code>:
+<code translate="no">{"on":true,"bytes":N,"why":…}</code> while the JIT's kernel (N bytes of code) draws
+its pixel stage, else <code translate="no">{"on":false,"why":"…"}</code> (e.g. <code translate="no">off (setting)</code>,
+<code translate="no">being checked</code>, <code translate="no">the VM is faster for this formula</code>, <code translate="no">the VM is faster
+for this formula (in play)</code>, <code translate="no">the kernel's frames came late in play; the
+VM keeps its frame rate</code>, <code translate="no">the kernel lost to the VM for this formula in
+play (since boot)</code>, <code translate="no">no executable memory</code>, <code translate="no">too many values for the kernel</code>,
+<code translate="no">not in this build</code>). The kernel draws only if it is faster, decided twice:
+a trial of 8 frames (kernel and VM in turn, all drawn the same way:
+raced, or whole as in a play's transition; the faster goes on), then, for
+a Formula whose frames race (not a <code translate="no">rate</code> one),
+a check in play once its frames race: 16 VM frames, then 64 of the
+kernel's, each engine's first 4 not counted, and the kernel stays only if
+its median frame is at least 5 % under the VM's (else the VM draws for the
+rest of the play, and plays of the same Formula skip the kernel until the
+device restarts). A kernel the check kept is watched for as long as it
+draws: a raced frame late or started late for its window counts, unless
+its start was after its aim by over 1.5 ms (<code translate="no">long</code>: a stall late on any
+engine), on time (<code translate="no">inside</code>: a stall inside the rows), or the frame before
+was late too (<code translate="no">run</code>). Judged in stretches of 8,192 frames, afresh each: at
+least 5 counted and over 1 in 1,000 of the stretch's frames so far, at the
+end of any 1,024 of them, drop it the same way, if the VM's median frame
+needs no more refreshes than the kernel's (a faster kernel's rows narrow
+the window its start has: it can start late where the VM would not).
+<code translate="no">watch</code>, once it has watched: <code translate="no">{"watched","counted","long","inside","run"}</code>,
+the frames watched since the kernel was built, the late ones counted and
+those not counted by why (to within 64 frames). With <code translate="no">on</code>, <code translate="no">why</code> says how far it got: <code translate="no">trial</code> (won the
+trial; for a raced Formula the check is still to come), <code translate="no">in-play</code> (the
+check's kernel frames), <code translate="no">won</code> (kept by the check); during the check's VM
+frames <code translate="no">on</code> is false, <code translate="no">why</code> <code translate="no">being checked in play (the VM's frames)</code>
+(those frames are held for the refreshes the VM needs, and neither they
+nor the frames that build and check the kernel move the frame rate).
+<code translate="no">trial_us</code> and <code translate="no">play_us</code>, once timed: <code translate="no">[kernel, VM]</code> µs a frame, the
+trial's best and the check's medians (drawn less any wait for the scan). Also
+<code translate="no">render_us_total</code>/<code translate="no">renders</code>: the playing
+formula's render µs in all (wrapping) and renders since boot, whose
+differences give a stretch's exact mean (<code translate="no">frame_us</code> is a running mean of
+the last few frames); <code translate="no">steps</code> the governor's hold changes on raced and
+blitted frames and <code translate="no">late_holds</code> its late holds (a step slower for a while
+after over 1 late raced frame in 1,024; at a fast refresh also every 2nd
+refresh for ~2 minutes after over 1 in 100 frames every refresh hitched:
+late, moved a refresh, or started a quarter refresh behind), both since boot. The whole inline path is at most 6,144 B (a longer
+Formula is sent as bytes: <code translate="no">POST /api/play/formula</code>, <code translate="no">@formula:~sent</code>);
+<code translate="no">name=&lt;url-encoded&gt;</code> (≤ 60 characters) is its name for display.</p>
+<p><strong>By reference</strong> (what playlists and the look use, so a Formula's length
+never matters there): <code translate="no">@formula:&lt;stem&gt;[?a=&amp;b=&amp;c=&amp;fps=]</code> plays a bundled
+Formula (its file's stem in <code translate="no">opendmd-web/formulas/</code>, for the files there with a
+<code translate="no">-- bundle</code> line, compiled into the firmware: <code translate="no">endless-road</code>, <code translate="no">big-clock</code>, …); a card path ending <code translate="no">.psi</code>,
+<code translate="no">/formulas/&lt;stem&gt;.psi[?a=…]</code>, plays one of the user's from the compiled
+file beside it, <code translate="no">/formulas/&lt;stem&gt;.psb</code> (16 KB at most), which the web app
+writes whenever it saves the <code translate="no">.psi</code>. A name that is not bundled, or a
+Formula with no compiled file, is a <code translate="no">404</code>; one compiled for another
+version of the firmware is a <code translate="no">400</code> (<code translate="no">/api/status</code> <code translate="no">psi_abi</code> is the version
+this display takes; the web app prepares its Formulas again for it). Its
+title is the compiled Formula's name (its <code translate="no">name "…"</code> line).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/play --json &quot;{\&quot;path\&quot;:\&quot;@formula?psb=$(psi build my.psi --base64)\&quot;}&quot;
+curl -s $DMD/api/play --json '{&quot;path&quot;:&quot;@formula:endless-road&quot;}'
+curl -s $DMD/api/play --json '{&quot;path&quot;:&quot;/formulas/my-road.psi?a=0.4&quot;}'
+</code></pre>
+<p><strong>Retired: <code translate="no">@clock</code>, <code translate="no">@text</code>.</strong> The clock (<code translate="no">@clock…</code>) and the scrolling text
+(<code translate="no">@text?msg=…</code>) are gone: a Formula draws a clock (<code translate="no">@formula:big-clock</code>).
+<code translate="no">POST /api/play</code> answers <code translate="no">415</code> for either. In a playlist such a line is
+skipped as the playlist is read, with an info-level log line (<code translate="no">playlist:
+skipping "…": the clock and scrolling text are gone (a Formula draws a
+clock)</code>); the rest of the playlist plays.</p>
+<p><strong>Retired: <code translate="no">@fx:</code>.</strong> The built-in effects (<code translate="no">@fx:tunnel</code>, <code translate="no">@fx:rotozoom</code>,
+<code translate="no">@fx:starfield</code>, <code translate="no">@fx:wire</code>) and the old Formula path <code translate="no">@fx:psi?src=…</code> are
+gone: they are Formulas now. <code translate="no">POST /api/play</code> answers <code translate="no">415</code> for any <code translate="no">@fx:</code>
+path. In a playlist (<code translate="no">/filelist.txt</code>, <code translate="no">/sets/*.txt</code>) such a line is skipped,
+with one log line each time the playlist is read (<code translate="no">playlist: skipping
+"&lt;line cut to 48 chars&gt;…": the built-in effects are gone (Formulas replace
+them)</code>); the rest of the playlist plays.</p>
+<p><strong><code translate="no">@boot</code></strong> — the start-up show. <code translate="no">len=short|full|card|updating|installing</code>
+(<code translate="no">card</code>: the status card; <code translate="no">updating</code>, <code translate="no">installing</code>: a firmware update's
+still message, 2 s), and for it <code translate="no">v=&lt;version&gt;</code>, <code translate="no">ip=&lt;address&gt;</code>,
+<code translate="no">ap=&lt;network&gt;</code>, <code translate="no">note=&lt;text&gt;</code> (≤ 32 characters each), <code translate="no">up=1</code> (the first
+boot of a new version: "Updated to v<version>"). <code translate="no">formula=&lt;path&gt;</code>
+(URL-encoded; a bundled Formula by name or an inline one, as
+<code translate="no">boot_formula</code> holds them) plays the show with that Formula in the
+wordmark's place, the frames the panel draws at start-up: the line over it
+only when there is something to say. One that does not build, or a
+Formula on the card (the panel reads those from the card at start-up, not
+from a path), plays the wordmark. The path may then be as long as a
+Formula's (6,144 B).</p>
+<pre translate="no"><code translate="no" class="language-sh">curl -s $DMD/api/play --json '{&quot;path&quot;:&quot;@boot?len=full&quot;}'
+curl -s $DMD/api/play --json '{&quot;path&quot;:&quot;@boot?len=short&amp;ap=OpenDMD-Setup&amp;formula=%40formula%3Astarfield&quot;}'
+</code></pre>
+<p>Also <code translate="no">@power-on</code> (the power-on effect) and <code translate="no">@card:&lt;title&gt;|&lt;subtitle&gt;</code> (a
+title card, 3 s).</p>
+</main>
+</div>
+<footer class="foot"><div class="in">
+<div><h2>OpenDMD</h2><ul><li><a href="../../install/">Install</a></li><li><a href="../../demo/">Try the demo</a></li><li><a href="../../formulas/">Formula gallery</a></li><li><a href="../../changelog/">Changelog</a></li></ul></div>
+<div><h2>Help</h2><ul><li><a href="../../guide/">The guide</a></li><li><a href="../../guide/card.html">The SD card</a></li><li><a href="../../guide/troubleshooting.html">Troubleshooting</a></li><li><a href="https://github.com/opendmd/opendmd/issues">Report a problem</a></li></ul></div>
+<div><h2>Developers</h2><ul><li><a href="../../dev/">Building from source</a></li><li><a href="../../dev/api.html">HTTP API</a></li><li><a href="../../dev/psi/">Psi language</a></li><li><a href="https://github.com/opendmd/opendmd">Source on GitHub</a></li></ul></div>
+<div><h2>DMDoS</h2><ul><li><a href="https://dmdos.net/">dmdos.net</a></li><li><a href="https://mortaca.com">MORTACA</a></li><li><a href="../../licenses/">Licences</a></li></ul></div>
+<p class="note">OpenDMD is an independent, open-source project. It is not made by or affiliated with
+<a href="https://dmdos.net/">DMDoS</a>. The display, its board by <a href="https://mortaca.com">MORTACA</a>,
+the build guide and the GIF pack all come from dmdos.net. The animations on this site are OpenDMD's own
+(its Formulas, recorded or playing live in your browser, and its start-up show) and the CC0
+<a href="https://kenney.nl/assets/pixel-platformer">Kenney</a> Pixel Platformer art.
+Code under <a href="../../LICENSE-MIT.txt">MIT</a> or <a href="../../LICENSE-APACHE.txt">Apache 2.0</a>;
+<a href="../../licenses/">third-party licences</a>.
+To report something in the gallery, write to <a href="mailto:abuse@opendmd.dev">abuse@opendmd.dev</a>.</p>
+</div></footer>
+</body>
+</html>
