@@ -53,6 +53,105 @@ fn no_memory() -> Error {
     Error::new(0, 0, NO_MEMORY)
 }
 
+/// The lowest stack address a compile may reach (0: no bound): a panel
+/// compiles on a small stack and sets it ([`set_stack_floor`]); a parser
+/// level that finds its frame under it stops with [`NO_MEMORY`] (and
+/// [`stack_floor_hit`] says so) instead of running off the stack. One
+/// compile at a time.
+static STACK_FLOOR: Cell = Cell::new();
+static STACK_HIT: Cell = Cell::new();
+
+/// A word the host sets for its compile (the floor, the hit, the guard):
+/// a relaxed atomic; in the host's tests one per thread (they compile in
+/// parallel: one test's floor must not stop another's compile).
+struct Cell(#[cfg_attr(test, allow(dead_code))] core::sync::atomic::AtomicUsize);
+impl Cell {
+    const fn new() -> Cell {
+        Cell(core::sync::atomic::AtomicUsize::new(0))
+    }
+    #[cfg(not(test))]
+    #[inline]
+    fn get(&self) -> usize {
+        self.0.load(core::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    fn set(&self, v: usize) {
+        self.0.store(v, core::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(test)]
+    fn get(&self) -> usize {
+        let key = self as *const Cell as usize;
+        CELLS.with(|c| c.borrow().iter().find(|(k, _)| *k == key).map_or(0, |&(_, v)| v))
+    }
+    #[cfg(test)]
+    fn set(&self, v: usize) {
+        let key = self as *const Cell as usize;
+        CELLS.with(|c| {
+            let mut c = c.borrow_mut();
+            c.retain(|(k, _)| *k != key);
+            c.push((key, v));
+        })
+    }
+}
+#[cfg(test)]
+std::thread_local! {
+    static CELLS: core::cell::RefCell<alloc::vec::Vec<(usize, usize)>> = const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
+}
+
+/// Bound the next compiles' stack at `floor` (an address; 0: none), and
+/// clear [`stack_floor_hit`]. The stack grows down: set it to the task's
+/// stack base plus a margin for the deepest calls below a parser level
+/// (the allocator's, an error's text: ~3 KB on the ESP32).
+pub fn set_stack_floor(floor: usize) {
+    STACK_FLOOR.set(floor);
+    STACK_HIT.set(0);
+}
+
+/// Whether a compile since [`set_stack_floor`] stopped at the floor.
+pub fn stack_floor_hit() -> bool {
+    STACK_HIT.get() != 0
+}
+
+/// The host's check before each of the compile's fallible allocations
+/// (`bytes`, the block it is about to ask for) and at each parser level
+/// (0): false stops the compile with [`NO_MEMORY`] (a panel keeps a heap
+/// reserve and a time bound this way: an infallible allocation elsewhere
+/// never meets an empty heap). One compile at a time; `None`: no check.
+static GUARD: Cell = Cell::new();
+
+/// Set [`GUARD`]'s check.
+pub fn set_guard(check: Option<fn(usize) -> bool>) {
+    GUARD.set(check.map_or(0, |f| f as usize));
+}
+
+/// [`GUARD`]'s check for `bytes` (out of line: every list type's growth
+/// calls it).
+#[inline(never)]
+pub(crate) fn guard_ok(bytes: usize) -> bool {
+    let g = GUARD.get();
+    if g == 0 {
+        return true;
+    }
+    // SAFETY: only ever a `fn(usize) -> bool` stored by `set_guard`.
+    let f: fn(usize) -> bool = unsafe { core::mem::transmute(g) };
+    f(bytes)
+}
+
+/// Under the floor now (noted).
+#[inline(always)]
+fn stack_low() -> bool {
+    let floor = STACK_FLOOR.get();
+    if floor == 0 {
+        return false;
+    }
+    let here = 0u8;
+    let low = (core::ptr::addr_of!(here) as usize) < floor;
+    if low {
+        STACK_HIT.set(1);
+    }
+    low
+}
+
 /// What a compile of `src` is expected to take from the heap at its peak,
 /// at most (bytes): the firmware asks for this much free, plus the
 /// compile's stack and a reserve, before it compiles. Counted by **tokens**
@@ -79,6 +178,32 @@ pub fn compile_heap_estimate(src: &str) -> usize {
     compile_heap_for_tokens(tokens)
 }
 
+/// The tokens `src` lexes to (0: longer than 64 KB, or it does not lex).
+#[cfg_attr(target_arch = "xtensa", optimize(size))]
+pub fn source_tokens(src: &str) -> usize {
+    let mut count = Toks {
+        v: None,
+        n: 0,
+        nl: false,
+    };
+    if src.len() > u16::MAX as usize {
+        return 0;
+    }
+    lex_into(src, &mut count).map_or(0, |()| count.n)
+}
+
+/// The largest single block a compile of a source of `tokens` tokens
+/// asks for (bytes): its token list (one block, [`lex`]), its node list
+/// (one block, up to [`MAX_NODES`]) or a program (zeroed in place). The
+/// panel's compile needs a free block this large besides its stack's.
+#[cfg_attr(target_arch = "xtensa", optimize(size))]
+pub fn compile_largest_block(tokens: usize) -> usize {
+    let toks = tokens * core::mem::size_of::<Packed>();
+    let nodes = (tokens / 2).clamp(64, MAX_NODES) * core::mem::size_of::<Node>();
+    let prog = core::mem::size_of::<Program>();
+    toks.max(nodes).max(prog)
+}
+
 /// [`compile_heap_estimate`] for a count of tokens.
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 pub const fn compile_heap_for_tokens(tokens: usize) -> usize {
@@ -102,6 +227,10 @@ const HEAP_FLOOR: usize = 16 * 1024;
 fn try_push<T>(v: &mut Vec<T>, x: T) -> Result<(), Error> {
     #[cfg(not(target_arch = "wasm32"))]
     if v.len() == v.capacity() {
+        // (The block the growth asks for: double, 4 at least.)
+        if !guard_ok((v.capacity() * 2).max(4) * core::mem::size_of::<T>()) {
+            return Err(no_memory());
+        }
         v.try_reserve(1).map_err(|_| no_memory())?;
     }
     v.push(x);
@@ -111,8 +240,15 @@ fn try_push<T>(v: &mut Vec<T>, x: T) -> Result<(), Error> {
 /// `v.extend_from_slice(s)`, or [`NO_MEMORY`] (wasm: as [`try_push`]).
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 fn try_extend<T: Copy>(v: &mut Vec<T>, s: &[T]) -> Result<(), Error> {
+    // (Only a growth asks: the block it takes, double or what fits.)
     #[cfg(not(target_arch = "wasm32"))]
-    v.try_reserve(s.len()).map_err(|_| no_memory())?;
+    {
+        let want = v.len() + s.len();
+        if want > v.capacity() && !guard_ok((v.capacity() * 2).max(want).max(4) * core::mem::size_of::<T>()) {
+            return Err(no_memory());
+        }
+        v.try_reserve(s.len()).map_err(|_| no_memory())?;
+    }
     v.extend_from_slice(s);
     Ok(())
 }
@@ -137,6 +273,9 @@ fn try_with_capacity<T>(n: usize) -> Result<Vec<T>, Error> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut v = Vec::new();
+        if !guard_ok(n * core::mem::size_of::<T>()) {
+            return Err(no_memory());
+        }
         v.try_reserve_exact(n).map_err(|_| no_memory())?;
         Ok(v)
     }
@@ -668,8 +807,9 @@ fn quoted(src: &str, i: usize, out: &mut Toks) -> Result<usize, Error> {
     Ok(j + 1)
 }
 
-/// `sprite NAME {` and nothing else (but spaces and a comment) on the line
-/// from `i`: where the `{` is.
+/// `sprite NAME {` or `sprite NAME[n] {` (`n` digits and maybe a point,
+/// which the parser judges) and nothing else (but spaces and a comment) on
+/// the line from `i`: where the `{` is.
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 fn sprite_head(b: &[u8], i: usize) -> Option<usize> {
     let word = |j: usize| j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_');
@@ -690,6 +830,21 @@ fn sprite_head(b: &[u8], i: usize) -> Option<usize> {
     while space(j) {
         j += 1;
     }
+    // `[n]`: its frames.
+    if b.get(j) == Some(&b'[') {
+        j += 1;
+        // (Anything up to its `]` on the line: what isn't a count is E978.)
+        while j < b.len() && !matches!(b[j], b']' | b'\n' | b'{' | b'}' | b';') {
+            j += 1;
+        }
+        if b.get(j) != Some(&b']') {
+            return None;
+        }
+        j += 1;
+        while space(j) {
+            j += 1;
+        }
+    }
     if b.get(j) != Some(&b'{') {
         return None;
     }
@@ -700,6 +855,13 @@ fn sprite_head(b: &[u8], i: usize) -> Option<usize> {
     }
     let comment = matches!(b.get(j..j + 2), Some(b"--") | Some(b"//"));
     (comment || j >= b.len() || b[j] == b'\n' || b[j] == b';').then_some(brace)
+}
+
+/// `n` frames, said: "1 frame", "3 frames".
+fn frames_said(n: u32) -> String {
+    let mut s = n.to_string();
+    s.push_str(if n == 1 { " frame" } else { " frames" });
+    s
 }
 
 /// A sprite block from `i` (its `sprite`, the `{` at `brace`): `sprite`,
@@ -717,17 +879,37 @@ fn sprite_rows(src: &str, i: usize, brace: usize, out: &mut Toks) -> usize {
     while e < b.len() && (b[e].is_ascii_alphanumeric() || b[e] == b'_') {
         e += 1;
     }
-    for (tok, s, e) in [
-        (Tok::Name, i, i + 6),
-        (Tok::Name, name, e),
-        (Tok::LBrace, brace, brace + 1),
-    ] {
+    for (tok, s, e) in [(Tok::Name, i, i + 6), (Tok::Name, name, e)] {
         out.push(Token {
             tok,
             start: s,
             end: e,
         });
     }
+    // `[n]`: `[`, the number (whole or not: the parser says), `]`.
+    if let Some(o) = (e..brace).find(|&k| b[k] == b'[') {
+        let c = (o..brace).find(|&k| b[k] == b']').unwrap_or(brace);
+        let (mut ns, mut ne) = (o + 1, c);
+        while ns < ne && matches!(b[ns], b' ' | b'\t') {
+            ns += 1;
+        }
+        while ne > ns && matches!(b[ne - 1], b' ' | b'\t') {
+            ne -= 1;
+        }
+        let v = number(sub(src, ns, ne)).unwrap_or(-1);
+        for (tok, s, e) in [(Tok::LBracket, o, o + 1), (Tok::Num(v), ns, ne.max(ns)), (Tok::RBracket, c, c + 1)] {
+            out.push(Token {
+                tok,
+                start: s,
+                end: e,
+            });
+        }
+    }
+    out.push(Token {
+        tok: Tok::LBrace,
+        start: brace,
+        end: brace + 1,
+    });
     // To the end of the `{`'s line (a comment, a newline or `;`).
     let mut k = brace + 1;
     while k < b.len() && b[k] != b'\n' && b[k] != b';' {
@@ -1210,6 +1392,9 @@ impl Dag {
         if self.nodes.len() == self.nodes.capacity() {
             let cap = self.nodes.capacity();
             let more = (cap / 2).max(16).min(MAX_NODES - cap);
+            if !guard_ok((cap + more) * core::mem::size_of::<Node>()) {
+                return Err(no_memory());
+            }
             self.nodes
                 .try_reserve_exact(more)
                 .map_err(|_| no_memory())?;
@@ -2165,6 +2350,10 @@ struct Sprite<'s> {
     at: usize,
     scope: u16,
     start: usize,
+    /// Its frames (`sprite NAME[n] {`; 0: a plain sprite, no frames) and a
+    /// frame's rows.
+    frames: u32,
+    fh: u32,
 }
 
 /// The characters a sprite's key may use: printable, not a space, nor
@@ -2529,6 +2718,9 @@ impl<'s> Parser<'s> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
+        }
+        if stack_low() || !guard_ok(0) {
+            return Err(no_memory());
         }
         let r = self.expr_inner(min_bp);
         self.depth -= 1;
@@ -4776,11 +4968,19 @@ impl<'s> Parser<'s> {
         if open.tok != Tok::LBracket {
             return Err(self.sprite_misread(t, false));
         }
+        if self.sprites[k].frames > 0 {
+            return self.frame_read(t, k);
+        }
         self.next();
         self.depth += 1;
         let u = self.expr(0);
         let u = match u {
             Ok(u) if self.peek().tok == Tok::Comma => u,
+            // `s[f][u, v]` on a sprite without frames: E982.
+            Ok(_) if self.peek().tok == Tok::RBracket && self.tok(self.pos + 1).tok == Tok::LBracket => {
+                self.depth -= 1;
+                return self.err(t, self.no_frames(self.text(t)));
+            }
             Ok(_) => {
                 self.depth -= 1;
                 return Err(self.sprite_misread(t, true));
@@ -4800,6 +5000,93 @@ impl<'s> Parser<'s> {
         }
         self.next();
         self.sprite_node(u, v, self.sprites[k].start, (t.start, close.end))
+    }
+
+    /// `NAME[f][u, v]` at `t`, sprite `k` having frames: frame floor(f)
+    /// (wrapped into its frames) at column `u`, row `v`; 0 outside the
+    /// frame. Lowered to the read of all its rows (`SPR`): the row
+    /// `floor(v) + (floor(f) mod n) · h` while `0 <= floor(v) < h`, else −1
+    /// (outside: 0), so a row never reads into the next frame.
+    #[inline(never)]
+    #[cfg_attr(target_arch = "xtensa", optimize(size))]
+    fn frame_read(&mut self, t: Token, k: usize) -> Result<Id, Error> {
+        let (n, fh, start) = (self.sprites[k].frames, self.sprites[k].fh, self.sprites[k].start);
+        let open = self.next();
+        self.depth += 1;
+        let f = self.expr(0);
+        self.depth -= 1;
+        let f = f?;
+        let close = self.peek();
+        if close.tok == Tok::Comma {
+            // E981.
+            let nm = self.text(t);
+            return self.err(t, format!("`{nm}` has {}: read one as `{nm}[f][u, v]`", frames_said(n)));
+        }
+        if close.tok != Tok::RBracket {
+            return Err(self.unclosed_bracket(open, close));
+        }
+        self.next();
+        if self.peek().tok != Tok::LBracket {
+            let nm = self.text(t);
+            return self.err(t, format!("`{nm}` has {}: read one as `{nm}[f][u, v]`", frames_said(n)));
+        }
+        let open2 = self.next();
+        self.depth += 1;
+        let u = self.expr(0);
+        let u = match u {
+            Ok(u) if self.peek().tok == Tok::Comma => u,
+            Ok(_) => {
+                self.depth -= 1;
+                return Err(self.sprite_misread(t, true));
+            }
+            Err(e) => {
+                self.depth -= 1;
+                return Err(e);
+            }
+        };
+        self.next();
+        let v = self.expr(0);
+        self.depth -= 1;
+        let v = v?;
+        let close2 = self.peek();
+        if close2.tok != Tok::RBracket {
+            return Err(self.unclosed_bracket(open2, close2));
+        }
+        self.next();
+        let at = (t.start, close2.end);
+        if self.dag.grows(f) {
+            return Err(Error::new(at.0, at.1, GROWS));
+        }
+        // The frame's first row: (floor(f) mod n) · h (once, at f's level).
+        let ff = self.dag.op(code::FLOOR, [f, 0, 0], at)?;
+        let base = if n > 1 {
+            let nk = self.dag.constant((n as i32) << 16, at)?;
+            let m = self.dag.op(code::MOD, [ff, nk, 0], at)?;
+            let hk = self.dag.constant((fh as i32) << 16, at)?;
+            // (`MUL` of two Q16.16 values: a whole frame index times rows.)
+            self.dag.op(code::MUL, [m, hk, 0], at)?
+        } else {
+            self.dag.constant(0, at)?
+        };
+        // The row in its frame, or −1 (outside: the read gives 0).
+        let fv = self.dag.op(code::FLOOR, [v, 0, 0], at)?;
+        let zero = self.dag.constant(0, at)?;
+        let hk = self.dag.constant((fh as i32) << 16, at)?;
+        let lo = self.dag.op(code::GE, [fv, zero, 0], at)?;
+        let hi = self.dag.op(code::LT, [fv, hk, 0], at)?;
+        let inside = self.dag.op(code::AND, [lo, hi, 0], at)?;
+        let row = self.dag.op(code::ADD, [fv, base, 0], at)?;
+        let out = self.dag.constant(-(1 << 16), at)?;
+        let row = self.dag.op(code::SELECT, [inside, row, out], at)?;
+        self.sprite_node(u, row, start, at)
+    }
+
+    /// E982: `name` is a sprite without frames, read or drawn with one.
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(target_arch = "xtensa", optimize(size))]
+    fn no_frames(&self, name: &str) -> String {
+        format!("`{name}` has no frames: write `{name}[u, v]`, or declare `sprite {name}[n] {{`")
     }
 
     /// E914: the character at `at` of a sprite's row is not in its key (the
@@ -4825,16 +5112,19 @@ impl<'s> Parser<'s> {
     #[cfg_attr(target_arch = "xtensa", optimize(size))]
     fn sprite_misread(&self, t: Token, two: bool) -> Error {
         let name = self.text(t);
+        // (One with frames is read as `name[f][u, v]`: say so.)
+        let framed = self.sprite_named(name).is_some_and(|k| self.sprites[k].frames > 0);
+        let (f, which) = if framed { ("[f]", "frame, then ") } else { ("", "") };
         if two {
             // E918.
             return self.fail_at(
                 self.peek(),
-                format!("a sprite is read at a column and a row: `{name}[u, v]`"),
+                format!("a sprite is read at a column and a row: `{name}{f}[u, v]`"),
             );
         }
         self.fail_at(
             t,
-            format!("`{name}` is a sprite: read its pixels, `{name}[u, v]` (column, row from its top left)"),
+            format!("`{name}` is a sprite: read its pixels, `{name}{f}[u, v]` ({which}column, row from its top left)"),
         )
     }
 
@@ -4883,12 +5173,15 @@ impl<'s> Parser<'s> {
     #[cfg_attr(target_arch = "xtensa", optimize(size))]
     fn is_sprite(&self) -> bool {
         let t = self.peek();
+        // (`sprite NAME[n] {`: three more tokens before its `{`.)
+        let k = if self.tok(self.pos + 2).tok == Tok::LBracket { 3 } else { 0 };
         t.tok == Tok::Name
             && self.text(t) == "sprite"
             && self.tok(self.pos + 1).tok == Tok::Name
-            && self.tok(self.pos + 2).tok == Tok::LBrace
+            && (k == 0 || matches!(self.tok(self.pos + 3).tok, Tok::Num(_)) && self.tok(self.pos + 4).tok == Tok::RBracket)
+            && self.tok(self.pos + 2 + k).tok == Tok::LBrace
             && matches!(
-                self.tok(self.pos + 3).tok,
+                self.tok(self.pos + 3 + k).tok,
                 Tok::Raw | Tok::RBrace | Tok::Eof
             )
     }
@@ -4903,13 +5196,25 @@ impl<'s> Parser<'s> {
         self.next();
         let n = self.next();
         let name = self.new_name(n, Naming::Thing)?;
+        // `[n]`: its frames, a whole number from 1 to 64.
+        let mut frames = 0u32;
+        if self.peek().tok == Tok::LBracket {
+            self.next();
+            let c = self.next();
+            match c.tok {
+                Tok::Num(v) if v & 0xffff == 0 && (1..=64).contains(&(v >> 16)) => frames = (v >> 16) as u32,
+                // E978.
+                _ => return self.err(c, SPRITE_FRAMES),
+            }
+            self.next(); // `]`
+        }
         self.next(); // `{`
         let mut raws: Vec<Token> = Vec::new();
         loop {
             let t = self.peek();
             match t.tok {
                 Tok::Raw => {
-                    raws.push(t);
+                    try_push(&mut raws, t)?;
                     self.next();
                 }
                 Tok::RBrace => {
@@ -4991,22 +5296,51 @@ impl<'s> Parser<'s> {
         if chars.len() > 16 {
             return self.err(key, "a sprite's key has 16 characters at most");
         }
-        // Its rows.
+        // Its rows (every frame's, `n × h`).
         let w = rows.first().map_or(0, |r| r.end - r.start);
-        if rows.is_empty() || rows.len() > 32 {
+        let nf = frames.max(1) as usize;
+        if frames > 1 && rows.len() % nf != 0 {
+            // E979.
+            return self.err(
+                kw,
+                format!(
+                    "`{name}[{frames}]` has {} rows: {frames} frames need a number of rows that divides by {frames}",
+                    rows.len()
+                ),
+            );
+        }
+        let fh = rows.len() / nf;
+        if frames > 1 && fh > 32 {
+            // E980.
+            return self.err(kw, format!("each frame of `{name}` has {fh} rows: a frame has 32 at most"));
+        }
+        if rows.is_empty() || fh > 32 {
             // E916.
-            return self.err(kw, "a sprite has 1 to 32 rows of characters, after its key");
+            return self.err(
+                kw,
+                "a sprite has 1 to 32 rows of characters (a frame, when it has frames), after its key",
+            );
         }
         let lb: u32 = match chars.len() {
             0..=2 => 0,
             3..=4 => 1,
             _ => 2,
         };
+        // (Its width checked before anything is sized by it: a damaged
+        // source's one 30 KB row must not ask for hundreds of KB.)
+        if w > 64 {
+            // E915.
+            return self.err(rows[0], format!("a sprite's rows are as wide as its first ({w} characters), at most 64"));
+        }
         let ppw = 32 >> lb;
         let wpr = w.div_ceil(ppw);
-        let mut words: Vec<i32> = Vec::with_capacity(1 + chars.len() + rows.len() * wpr);
+        let mut words: Vec<i32> = try_with_capacity(1 + chars.len() + rows.len() * wpr)?;
         words.push(
-            (w as u32 | (rows.len() as u32) << 8 | lb << 16 | (chars.len() as u32) << 20) as i32,
+            (w as u32
+                | (fh as u32) << 8
+                | lb << 16
+                | (chars.len() as u32) << 20
+                | ((nf as u32 - 1) << 25)) as i32,
         );
         words.extend_from_slice(&nums);
         for r in rows {
@@ -5040,8 +5374,14 @@ impl<'s> Parser<'s> {
                 at: n.start,
                 scope: self.scope,
                 start,
+                frames,
+                fh: fh as u32,
             },
         )?;
+        // (Frames are OpenDMD 1.2's: `info.level` 2.)
+        if frames > 0 {
+            self.level = self.level.max(2);
+        }
         self.end_of_statement()
     }
 
@@ -5197,6 +5537,9 @@ impl<'s> Parser<'s> {
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
         }
+        if stack_low() || !guard_ok(0) {
+            return Err(no_memory());
+        }
         self.in_draw = 1;
         let r = self.draw_lines(kw);
         self.in_draw = 0;
@@ -5336,6 +5679,9 @@ impl<'s> Parser<'s> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
+        }
+        if stack_low() || !guard_ok(0) {
+            return Err(no_memory());
         }
         let outer = self.scope;
         try_push(&mut self.scopes, (outer, false))?;
@@ -5750,6 +6096,9 @@ impl<'s> Parser<'s> {
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
         }
+        if stack_low() || !guard_ok(0) {
+            return Err(no_memory());
+        }
         Ok(outer)
     }
 
@@ -6012,7 +6361,7 @@ impl<'s> Parser<'s> {
             paint::RECT | paint::RECTFILL => "`rect(x0, y0, x1, y1, colour)` (corners included; `rectfill` filled)",
             paint::CIRC | paint::CIRCFILL => "`circ(x, y, radius, colour)` (`circfill` filled)",
             paint::TRIFILL => "`trifill(x0, y0, x1, y1, x2, y2, colour)`",
-            paint::SPR => "`spr(sprite, x, y)` or `spr(sprite, x, y, flip)` (1 across, 2 down, 3 both)",
+            paint::SPR => "`spr(sprite, x, y)` or `spr(sprite, x, y, flip)` (1 across, 2 down, 3 both; a sprite with frames `spr(sprite[f], x, y)`)",
             _ => "`print(\"TEXT\" or a value, x, y, colour)`, then maybe `small` or `bold` and the digits a value has at least",
         };
         let at = (t.start, open.end);
@@ -6029,8 +6378,34 @@ impl<'s> Parser<'s> {
             else {
                 return self.err(
                     st,
-                    "`spr` draws a sprite: `spr(name, x, y)`, its name a `sprite name { … }`'s",
+                    "`spr` draws a sprite: `spr(name, x, y)` (or `spr(name[f], x, y)`), its name a `sprite name { … }`'s",
                 );
+            };
+            // `walk[f]`: the frame (floored, wrapped) of a sprite with
+            // frames; a plain sprite has none (its frame: 0).
+            let indexed = self.sprites[k].frames > 0;
+            let frame = if self.peek().tok == Tok::LBracket {
+                if !indexed {
+                    // E982.
+                    return self.err(st, self.no_frames(self.text(st)));
+                }
+                let open = self.next();
+                let f = self.paint_value()?;
+                let close = self.peek();
+                if close.tok != Tok::RBracket {
+                    return Err(self.unclosed_bracket(open, close));
+                }
+                self.next();
+                f
+            } else if indexed {
+                // E728.
+                let nm = self.text(st);
+                return self.err(
+                    st,
+                    format!("`{nm}` has {}: say which, `spr({nm}[f], x, y)`", frames_said(self.sprites[k].frames)),
+                );
+            } else {
+                self.dag.constant(0, at)?
             };
             // (Its place in fours, as `SPR` steps name it: `store_at`.)
             let at_tab = self.sprites[k].start / STORE_ALIGN;
@@ -6051,6 +6426,9 @@ impl<'s> Parser<'s> {
             if n != 4 {
                 return self.err(t, format!("{usage} takes a sprite and its place"));
             }
+            // The frame (a plain sprite's: 0).
+            v[4] = frame;
+            n = 5;
         } else if kind == paint::PRINT {
             // The text: in quotes (its characters into the tables), or a value.
             let st = self.peek();
@@ -6171,6 +6549,9 @@ impl<'s> Parser<'s> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
+        }
+        if stack_low() || !guard_ok(0) {
+            return Err(no_memory());
         }
         self.draw_lines(kw)?;
         self.next();
@@ -7904,6 +8285,9 @@ const PALETTE_COLOURS: &str =
     "a palette is 1 to 32 colours: `palette sea = #003, #06c, #fff` (pal(sea, 0) is the first, pal(sea, 1) the last)";
 
 /// E912/E913: a sprite's key.
+/// E978.
+const SPRITE_FRAMES: &str = "a sprite's frame count is a whole number from 1 to 64: `sprite walk[4] {`";
+
 const SPRITE_KEY: &str =
     "a sprite starts with its key: `key . 0, R 1, D 2` (each character, then the number it reads as)";
 const SPRITE_KEY_ENTRY: &str =
@@ -8814,6 +9198,12 @@ fn emit(
     // them, the fast part without the slow steps).
     // (Lists of their own only for a `rate` formula: this is where the
     // compile's heap peaks.)
+    // The lowering's scratch lists below are plain, separate allocations
+    // (each at most `MAX_NODES` entries of 1-8 B): the host asked for the
+    // largest of them (a block of 8 B a node), its reserve holding the rest.
+    if !guard_ok(n.max(64) * core::mem::size_of::<usize>().max(8)) {
+        return Err(no_memory());
+    }
     let none = alloc::vec![false; n];
     let mut in_slow = Vec::new();
     if let Some(sl) = slow {

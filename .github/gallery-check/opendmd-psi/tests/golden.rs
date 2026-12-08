@@ -2719,3 +2719,29 @@ fn scenes_draw_what_they_stand_for() {
         }
     }
 }
+
+/// Rift patrol (the gallery's), which draws with its sprites' frames
+/// (`boom[5]`: flash, ball, ring, hollow ring, embers; `foe[3]`: the drone,
+/// its eye flared, the rock): the same frames at both lane widths, pinned.
+/// (Before the art of 2026-12-03 these were the hashes of the source
+/// without frames, twelve sprites and an if-chain: 3013e78's test.)
+#[test]
+fn rift_patrol_draws_its_frames() {
+    let src = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../opendmd-web/formulas/rift-patrol.psi"));
+    assert!(src.contains("sprite boom[5]") && src.contains("sprite foe[3]"), "framed");
+    let p = compile(src).unwrap_or_else(|e| panic!("{}", e.render(src)));
+    let want = [
+        (0u32, 0x6a857b236cdded93u64),
+        (1_500, 0x56e00b48797cac97),
+        (7_300, 0x81a09801d730a57f),
+        (31_000, 0x6cd1d09dd18ae2e7),
+        (123_456, 0x43ca92b85190fb3f),
+        (299_000, 0x86168aebd77c3f22),
+    ];
+    let got = want.map(|(ms, _)| {
+        let a = frame_ink::<128>(&p, ms, None);
+        assert!(a == frame_ink::<64>(&p, ms, None), "{ms} ms: lane widths differ");
+        (ms, fnv(&a))
+    });
+    assert!(got == want, "got {got:#x?}");
+}

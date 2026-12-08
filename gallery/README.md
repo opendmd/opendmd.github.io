@@ -50,10 +50,10 @@ pal(rainbow, frac(d*(1 + width*2) - t/2))
   [how Psi thinks](https://opendmd.dev/guide/psi.html#over-a-gif)).
 - The formula must work, and be light enough for the display: at most 10 ms
   a frame as the editor estimates it (with the display's speed-up where it applies).
-- Once compiled for the display, the formula is at most 4,500 bytes (the
+- Once compiled for the display, the formula is at most 8,192 bytes (the
   check tells you the number; tables and repeated steps are what add up,
   comments and spaces cost nothing). The file itself is at most 36 KB, and
-  the formula in it at most 16,384 characters.
+  the formula in it at most 32,768 bytes.
 
 One formula per file; one or a few files per pull request; only files in
 `gallery/`.

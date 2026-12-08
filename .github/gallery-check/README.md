@@ -33,8 +33,8 @@ fails unless every change:
   letters included); `-- bundle` (OpenDMD's examples only) is refused;
 - compiles with OpenDMD's Psi compiler (the same crate the display runs) and
   costs at most 10 ms a frame on the display (`Program::tier_us`: with the JIT where it takes the formula), and is at
-  most 4,500 bytes once compiled for it (so a link to it stays within the
-  display's 6,144-byte path).
+  most 8,192 bytes once compiled for it (what the display takes as a file:
+  gallery formulas reach it as files, never inside a link).
 
 It draws eight frames of each formula that passes into a PNG, kept as the
 run's `formula-previews` artifact (14 days) for the reviewer, and writes a

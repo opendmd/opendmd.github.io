@@ -2199,6 +2199,73 @@ fn sprites_read_their_keys() {
     assert!(a.listing().matches("spr(").count() == 1, "{}", a.listing());
 }
 
+/// A sprite with frames (`sprite NAME[n] {`): its frames read and drawn as
+/// the same sprites one by one (each frame its own plain sprite), the
+/// frame floored and wrapped (−1 the last); the rows a frame's, never the
+/// next frame's (a row of −1 or `h` reads 0); a blank line or a comment
+/// between frames, or none, or the `;` form, the same program; a plain
+/// sprite's store words as before frames.
+#[test]
+fn sprites_with_frames_read_and_draw_their_frames() {
+    let rows = ["ab.", ".ca", "c.b", "bb.", ".a.", "a.c"]; // 3 frames of 2 rows
+    let key = "key . 0, a 0.25, b 0.5, c 1";
+    let framed = |sep: &str| {
+        alloc::format!(
+            "sprite w[3] {{\n  {key}\n  {}\n  {}\n{sep}  {}\n  {}\n{sep}  {}\n  {}\n}}\n",
+            rows[0], rows[1], rows[2], rows[3], rows[4], rows[5]
+        )
+    };
+    let plain = |k: usize| alloc::format!("sprite p{k} {{\n  {key}\n  {}\n  {}\n}}\n", rows[2 * k], rows[2 * k + 1]);
+    let plains = (0..3).map(plain).collect::<alloc::string::String>();
+    // Reads, at a frame's, a row's and a pixel's levels, the frame wrapping.
+    for (f, k) in [("0", 0), ("1", 1), ("2.9", 2), ("3", 0), ("-1", 2), ("-3.5", 2), ("7", 1)] {
+        let a = alloc::format!("{}rgb(w[{f}][px - 1, py - 1], w[{f}][1, py*0 + 1], w[{f}][px - 2, 0])", framed("\n"));
+        let b = alloc::format!("{plains}rgb(p{k}[px - 1, py - 1], p{k}[1, py*0 + 1], p{k}[px - 2, 0])");
+        assert_eq!(spr_frame(&a), spr_frame(&b), "frame {f}");
+    }
+    // A frame that changes per row and per pixel.
+    let a = alloc::format!("{}gray(w[py*0.37 + px][px % 3, py % 4 - 1])", framed(""));
+    let f = spr_frame(&a);
+    for py in 0..H {
+        for px in 0..W {
+            let k = ((py as f64 * 0.37).floor() as i64 + px as i64).rem_euclid(3) as usize;
+            let v = py as i64 % 4 - 1;
+            let want = if (0..2).contains(&v) {
+                match rows[2 * k + v as usize].as_bytes()[px % 3] {
+                    b'a' => q(0.25),
+                    b'b' => q(0.5),
+                    b'c' => ONE,
+                    _ => 0,
+                }
+            } else {
+                0
+            };
+            assert_eq!(f[(py * W + px) * 3], fixed::chan(want), "({px}, {py})");
+        }
+    }
+    // Drawn: each frame × flip as its plain sprite.
+    for (f, k) in [("0", 0), ("t*0 + 1", 1), ("5", 2), ("-2", 1)] {
+        for flip in 0..4 {
+            let a = alloc::format!("{}draw {{ spr(w[{f}], 3, 2, {flip}) }}\ngray(0)", framed("  -- next\n"));
+            let b = alloc::format!("{plains}draw {{ spr(p{k}, 3, 2, {flip}) }}\ngray(0)");
+            assert_eq!(spr_frame(&a), spr_frame(&b), "frame {f}, flip {flip}");
+        }
+    }
+    // Separators and the `;` form: one program.
+    let one = compile(&alloc::format!("{}gray(w[1][px, py])", framed(""))).unwrap();
+    assert_eq!(one, compile(&alloc::format!("{}gray(w[1][px, py])", framed("\n"))).unwrap());
+    assert_eq!(one, compile(&alloc::format!("{}gray(w[1][px, py])", framed("  // c\n"))).unwrap());
+    let semi = alloc::format!("sprite w[3] {{; {key}; {}; }}; gray(w[1][px, py])", rows.join("; "));
+    assert_eq!(one, compile(&semi).unwrap());
+    assert!(one.listing().contains("3 x 2 x 3 frames"), "{}", one.listing());
+    // A plain sprite: its store words as before frames (header, keys, rows).
+    let p = compile(&alloc::format!("{}gray(p0[px, py])", plain(0))).unwrap();
+    let (w, h, lb, keys) = (3u32, 2u32, 1u32, 4u32);
+    assert_eq!(p.tables[0] as u32, w | h << 8 | lb << 16 | keys << 20, "a plain sprite's header");
+    // Frames: one header for all, `frames − 1` in bits 25..=30.
+    assert_eq!(one.tables[0] as u32, w | h << 8 | lb << 16 | keys << 20 | 2 << 25);
+}
+
 /// The source sent to the panel (`compact`: comments out, lines joined by
 /// `; `) is the same sprite.
 #[test]
@@ -4108,4 +4175,41 @@ fn a_fast_formula_too_heavy_for_its_rate_opens_at_the_default() {
     assert!((32_001..=40_000).contains(&p.esp32_us()), "{}", p.esp32_us());
     assert_eq!((p.opens_ms(), p.panel_refusal(false)), (20, None));
     assert_eq!(compile("smooth\ngray(x)").unwrap().opens_ms(), 10);
+}
+
+#[test]
+fn the_largest_block_a_compile_asks_for_follows_its_tokens() {
+    // (The panel's gate, `card_formulas::fits`: a free block this large besides the stack's.)
+    let small = crate::source_tokens("gray(x)");
+    let rift = crate::source_tokens(include_str!("../../opendmd-web/formulas/rift-patrol.psi"));
+    assert!(small > 0 && rift > 2000, "{small} {rift}");
+    assert_eq!(crate::compile_largest_block(small), core::mem::size_of::<crate::Program>());
+    // Rift patrol's token list (12 B a token) is its largest block.
+    assert_eq!(crate::compile_largest_block(rift), rift * 12);
+    assert_eq!(crate::source_tokens(&"x".repeat(70_000)), 0);
+}
+
+#[test]
+fn a_stack_floor_stops_a_compile_as_short_of_memory() {
+    // A floor above the stack's top: the first parser level is under it.
+    let deep = format!("gray({}x{})", "sin(".repeat(20), ")".repeat(20));
+    crate::set_stack_floor(usize::MAX);
+    let e = crate::build(&deep).unwrap_err();
+    let hit = crate::stack_floor_hit();
+    crate::set_stack_floor(0);
+    assert!(hit && e.msg == crate::NO_MEMORY, "{}", e.msg);
+    assert!(crate::build(&deep).is_ok() && !crate::stack_floor_hit());
+}
+
+#[test]
+fn a_guard_stops_a_compile_as_short_of_memory() {
+    // A host's check that refuses blocks over 4 KB (the panel's heap reserve).
+    fn small(bytes: usize) -> bool {
+        bytes <= 4096
+    }
+    crate::set_guard(Some(small));
+    let e = crate::build("gray(x)");
+    crate::set_guard(None);
+    assert_eq!(e.unwrap_err().msg, crate::NO_MEMORY);
+    assert!(crate::build("gray(x)").is_ok());
 }

@@ -33,6 +33,11 @@
 //! numbers (a `TAB`'s and an `SPR`'s place byte counts fours:
 //! `program::store_at`), and the built-in inputs (`ins`, flag bit 2).
 //!
+//! ABI 4 (after 1.1.0-beta.5): sprites with frames (`sprite NAME[n] {`):
+//! a sprite's header word carries `frames − 1` in bits 25..=30 and its rows
+//! are every frame's, and `spr`'s paint takes a fifth value, the frame (0
+//! for a plain sprite, whose store words are as before).
+//!
 //! A program is *portable*: laid out by the compiler but not narrowed or
 //! fused, and with no lane-loop marks (every `FOR`'s `c` 0). [`ABI`]
 //! changes whenever what a program means does; a player refuses another
@@ -50,7 +55,7 @@ use alloc::vec::Vec;
 /// The program format and the meaning of its steps. Bumped with any change
 /// to either; the web app reads the player's from `/api/status`
 /// (`psi_abi`) and the www pack carries the compiler that writes it.
-pub const ABI: u8 = 3;
+pub const ABI: u8 = 4;
 
 const MAGIC: &[u8; 3] = b"PSB";
 const F_LOOK: u8 = 1;
@@ -73,6 +78,9 @@ pub const DAMAGED: Refusal = "a damaged Formula: the display prepares it again s
 /// ABI 0: the player's mark for a Formula it could not compile (the
 /// firmware's `card_formulas`).
 pub const MARKED: Refusal = "this Formula does not compile: open it in the editor to see why";
+/// ABI 0 with a `T` after the mark: the player's note for a Formula whose
+/// compile took too long on the display (prepared by the web app instead).
+pub const SLOW: Refusal = "this Formula takes too long to prepare on the display: open Formulas in the web app to prepare it";
 
 /// The program was loaded into a store too small for its numbers (a
 /// caller's mistake: [`store_needed`] says how big).
@@ -138,6 +146,63 @@ pub enum Which {
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 pub fn encode(name: &str, play: &Prog, look: Option<&Prog>) -> Vec<u8> {
     let mut o = Vec::with_capacity(1024);
+    write(&mut o, name, play, look);
+    o
+}
+
+/// [`encode`], its one block reserved first (counted exactly): `None`
+/// when the heap can't give it (the panel's compile, short of memory,
+/// instead of an abort).
+#[cfg_attr(target_arch = "xtensa", optimize(size))]
+pub fn try_encode(name: &str, play: &Prog, look: Option<&Prog>) -> Option<Vec<u8>> {
+    let mut n = Count(0);
+    write(&mut n, name, play, look);
+    #[cfg(feature = "compiler")]
+    if !crate::compile::guard_ok(n.0) {
+        return None;
+    }
+    let mut o = Vec::new();
+    o.try_reserve_exact(n.0).ok()?;
+    write(&mut o, name, play, look);
+    Some(o)
+}
+
+/// Where [`write`] puts the bytes: a list, or a count of them.
+trait Sink {
+    fn put(&mut self, b: &[u8]);
+    fn at(&self) -> usize;
+    fn patch(&mut self, at: usize, b: [u8; 2]);
+    fn push(&mut self, b: u8) {
+        self.put(&[b]);
+    }
+    fn extend_from_slice(&mut self, b: &[u8]) {
+        self.put(b);
+    }
+}
+impl Sink for Vec<u8> {
+    fn put(&mut self, b: &[u8]) {
+        Vec::extend_from_slice(self, b);
+    }
+    fn at(&self) -> usize {
+        self.len()
+    }
+    fn patch(&mut self, at: usize, b: [u8; 2]) {
+        self[at..at + 2].copy_from_slice(&b);
+    }
+}
+struct Count(usize);
+impl Sink for Count {
+    fn put(&mut self, b: &[u8]) {
+        self.0 += b.len();
+    }
+    fn at(&self) -> usize {
+        self.0
+    }
+    fn patch(&mut self, _: usize, _: [u8; 2]) {}
+}
+
+#[cfg_attr(target_arch = "xtensa", optimize(size))]
+fn write(o: &mut dyn Sink, name: &str, play: &Prog, look: Option<&Prog>) {
     o.extend_from_slice(MAGIC);
     o.push(ABI);
     let meta =
@@ -155,16 +220,15 @@ pub fn encode(name: &str, play: &Prog, look: Option<&Prog>) -> Vec<u8> {
         .min(MAX_NAME);
     o.push(cut as u8);
     o.extend_from_slice(&name.as_bytes()[..cut]);
-    put_program(&mut o, play, meta, ins);
+    put_program(o, play, meta, ins);
     if let Some(l) = look {
-        put_program(&mut o, l, meta, ins);
+        put_program(o, l, meta, ins);
     }
-    o
 }
 
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
-fn put_program(o: &mut Vec<u8>, p: &Prog, meta: bool, ins: bool) {
-    let at = o.len();
+fn put_program(o: &mut dyn Sink, p: &Prog, meta: bool, ins: bool) {
+    let at = o.at();
     o.extend_from_slice(&[0, 0]);
     for v in [p.frame_end, p.draw_end, p.row_end, p.pixel_end] {
         o.extend_from_slice(&v.to_le_bytes());
@@ -218,8 +282,8 @@ fn put_program(o: &mut Vec<u8>, p: &Prog, meta: bool, ins: bool) {
         o.push(p.ins.base);
         o.extend_from_slice(&p.ins.keys[..n]);
     }
-    let len = (o.len() - at - 2) as u16;
-    o[at..at + 2].copy_from_slice(&len.to_le_bytes());
+    let len = (o.at() - at - 2) as u16;
+    o.patch(at, len.to_le_bytes());
 }
 
 struct Reader<'a> {
@@ -259,7 +323,7 @@ fn head(b: &[u8]) -> Result<(u8, &str, usize), Refusal> {
         return Err(NOT_PSB);
     }
     if b[3] == 0 {
-        return Err(MARKED);
+        return Err(if b.len() == 13 && b[12] == b'T' { SLOW } else { MARKED });
     }
     if b[3] != ABI {
         return Err(OTHER_ABI);
@@ -940,7 +1004,8 @@ fn spr_ok(p: &Prog, place: u8) -> bool {
     }
     let h = crate::program::SprHead::new(&p.tables, place);
     let keys = ((p.tables[at] as u32) >> 20) & 31;
-    if !(h.w >= 1 && h.w <= 64 && h.h >= 1 && h.h <= 32 && keys <= 16)
+    // (Its frames' rows, all walked: `h` is every frame's.)
+    if !(h.w >= 1 && h.w <= 64 && h.fh >= 1 && h.fh <= 32 && h.frames <= 64 && keys <= 16)
         || at + h.words() > p.tables.len()
     {
         return false;
@@ -1250,6 +1315,45 @@ mod tests {
     /// at the end of a 1,024-number store) and a pixel past a real key
     /// count are refused; the JIT's unmasked key read could otherwise go
     /// 13 words past the store.
+    /// A sprite's frames are verified as its rows: 65 frames, frames whose
+    /// rows run past the store, and a pixel past the keys in its last
+    /// frame are refused; the program as compiled loads.
+    #[test]
+    fn a_sprite_s_frames_are_verified() {
+        let src = "sprite w[3] {\nkey A 0.25, B 0.5, C 0.75\nABC\nCBA\nAAB\n}\ngray(w[t][px/8, py/8])";
+        let mut p = crate::program::Program::default();
+        assert!(load_into(&crafted(src, &|_| {}), Which::Play, &mut p).is_ok());
+        let place = |p: &crate::program::Program| {
+            crate::program::store_at(p.ops[..p.len()].iter().find(|o| o.code == code::SPR).unwrap().c)
+        };
+        // 65 frames (bits 25..=30 hold 0..=63: 64 is out of the field, so
+        // a header with all six set and more is crafted as 64 frames over
+        // a store too short; and 64 frames of 1 row past the store).
+        for frames in [64u32, 40] {
+            let bad = crafted(src, &|p| {
+                let at = place(p);
+                p.tables[at] = ((p.tables[at] as u32 & !(63 << 25)) | ((frames - 1) << 25)) as i32;
+                // Moved to the store's end, so the frames' rows run past it.
+                let words = 1 + 3 + 3;
+                let end = MAX_TABLE - words;
+                for k in 0..words {
+                    p.tables[end + k] = p.tables[at + k];
+                }
+                let c = (end / 4) as u8;
+                for o in p.ops.iter_mut().filter(|o| o.code == code::SPR) {
+                    o.c = c;
+                }
+            });
+            assert_eq!(load_into(&bad, Which::Play, &mut p).err(), Some(DAMAGED), "{frames} frames");
+        }
+        // A pixel in the last frame made 3 (2 bits a pixel, 3 keys: 0..=2).
+        let bad = crafted(src, &|p| {
+            let at = place(p);
+            p.tables[at + 1 + 3 + 2] |= 3;
+        });
+        assert_eq!(load_into(&bad, Which::Play, &mut p).err(), Some(DAMAGED));
+    }
+
     #[test]
     fn a_sprite_pixel_past_its_keys_is_refused() {
         let src = "sprite s {\nkey A 0.25, B 0.5, C 0.75\nABC\nCBA\n}\ngray(s[px/8, py/8])";
